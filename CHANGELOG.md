@@ -22,6 +22,15 @@
   (`owns`): ri-anonimizzare un export gia' trattato non lo cambia piu'.
 - Nuovi test (tests/test_subnet_permutation.py): modalita' miste nei due
   ordini, round-trip, vault scritti con la versione precedente, `bind`.
+- **Vincolo di unicita' degli pseudonimi garantito anche sui vault vecchi
+  (LM-4).** Lo schema dichiara `pseudonym UNIQUE`, ma `CREATE TABLE IF NOT
+  EXISTS` non cambia una tabella esistente: un vault scritto senza il
+  vincolo restava senza. All'apertura il vault controlla l'indice e, se
+  manca, lo crea dopo aver verificato che non ci siano duplicati; con
+  duplicati non si apre (`VaultIntegrityError`) e non viene toccato. Il
+  vincolo resta su `pseudonym` da solo, piu' forte di `UNIQUE(kind,
+  pseudonym)`: `reverse()` cerca senza kind. Test in
+  tests/test_vault_unique_pseudonym.py, con un vault sintetico vecchio.
 
 ## 0.27.8 - logmask installabile come libreria
 

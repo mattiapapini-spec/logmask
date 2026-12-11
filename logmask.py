@@ -169,17 +169,62 @@ class PseudonymSpaceExhausted(RuntimeError):
     """
 
 
+class VaultIntegrityError(RuntimeError):
+    """Il vault contiene gia' due valori diversi con lo stesso pseudonimo.
+
+    Succede solo in un vault scritto senza il vincolo UNIQUE su pseudonym:
+    la deanonimizzazione di quello pseudonimo e' ambigua. Non si ripara da
+    soli (quale dei due valori e' quello giusto lo sa solo chi ha prodotto gli
+    export), quindi il vault non si apre.
+    """
+
+
 class Vault:
     def __init__(self, path: Path, master: bytes):
         path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path, timeout=30.0)   # v0.20.2: attesa sul lock
         self.db.executescript(SCHEMA)
+        self._ensure_unique_pseudonym()
         self.master = master
         self._cache: dict[str, str] = {}
         # v0.23.4: quante volte si e' dovuto rinunciare al raggruppamento
         # per subnet perche' lo spazio delle reti sintetiche era pieno.
         self.subnet_overflow = 0
         self._owned: dict[str, bool] = {}       # v0.18.0: cache di owns()
+
+    def _ensure_unique_pseudonym(self) -> None:
+        """Ogni pseudonimo appartiene a un solo valore, di qualunque kind.
+
+        v0.27.9 (LM-4). Il vincolo sta nello SCHEMA, ma CREATE TABLE IF NOT
+        EXISTS non tocca una tabella gia' esistente: un vault scritto da una
+        versione senza il vincolo resterebbe senza. Qui si controlla che ci
+        sia un indice UNIQUE sulla sola colonna pseudonym e, se manca, lo si
+        crea dopo aver verificato che non ci siano duplicati. Il vincolo e'
+        su pseudonym da solo, non su (kind, pseudonym): reverse() cerca per
+        pseudonimo senza kind, quindi due kind con lo stesso pseudonimo
+        sarebbero comunque ambigui. Nessuna riga viene cambiata o cancellata.
+        """
+        for row in self.db.execute("PRAGMA index_list(mappings)").fetchall():
+            name, unique = row[1], row[2]
+            if not unique:
+                continue
+            cols = [r[2] for r in self.db.execute(
+                "SELECT * FROM pragma_index_info(?)", (name,)).fetchall()]
+            if cols == ["pseudonym"]:
+                return
+        dups = self.db.execute(
+            "SELECT COUNT(*) FROM (SELECT pseudonym FROM mappings"
+            " GROUP BY pseudonym HAVING COUNT(*) > 1)").fetchone()[0]
+        if dups:
+            raise VaultIntegrityError(
+                f"il vault contiene {dups} pseudonimi assegnati a piu' valori "
+                "diversi (scritto da una versione senza il vincolo di "
+                "unicita'): la deanonimizzazione sarebbe ambigua. Il vault non "
+                "e' stato modificato; tienilo da parte e usa un tenant nuovo.")
+        self.db.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_mappings_pseudonym"
+            " ON mappings(pseudonym)")
+        self.db.commit()
 
     def owns(self, pseudonym: str) -> bool:
         """True se lo pseudonimo e' stato emesso da QUESTO vault (tenant).
