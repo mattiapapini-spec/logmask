@@ -26,6 +26,23 @@ from logmask import (
 )
 
 
+def legacy_vault(path, rows):
+    """Un vault come lo scriveva la versione precedente: righe gia' presenti
+    alla prima apertura con questa versione."""
+    import sqlite3
+
+    from logmask import SCHEMA, blind_index, encrypt
+    db = sqlite3.connect(path)
+    db.executescript(SCHEMA)
+    for kind, norm, pseudo in rows:
+        db.execute("INSERT INTO mappings(bidx,kind,pseudonym,orig_enc,hits)"
+                   " VALUES(?,?,?,?,1)",
+                   (blind_index(b"A" * 32, kind, norm), kind, pseudo,
+                    encrypt(b"A" * 32, norm)))
+    db.commit()
+    db.close()
+
+
 class _Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -173,9 +190,11 @@ class LegacyVaultTests(_Base):
     def test_legacy_subnet_address_still_reverses(self):
         """Indirizzo composto prima della 0.27.9: nessuna riga ipv4sub, la
         deanonimizzazione lo ricompone dalle due mappature."""
-        self.vault.get_or_create("ipv4net", "10.5.5", "10.5.5",
-                                 lambda s: "198.18.5")
-        self.vault.get_or_create("ipv4host", "9", "9", lambda s: "200")
+        self.vault.db.close()
+        path = Path(self.tmp.name) / "old.db"
+        legacy_vault(path, [("ipv4net", "10.5.5", "198.18.5"),
+                            ("ipv4host", "9", "200")])
+        self.vault = Vault(path, b"A" * 32)
         self.assertEqual(self.deanon().process("x 198.18.5.200 y"), "x 10.5.5.9 y")
 
 if __name__ == "__main__":
