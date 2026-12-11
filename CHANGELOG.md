@@ -37,6 +37,19 @@
   vincolo resta su `pseudonym` da solo, piu' forte di `UNIQUE(kind,
   pseudonym)`: `reverse()` cerca senza kind. Test in
   tests/test_vault_unique_pseudonym.py, con un vault sintetico vecchio.
+- **Seguiti della verifica di LM-3 (LM-6).**
+  - Un IPv4 resta invariato come "gia' nostro" solo se e' un nostro IPv4
+    sintetico (198.18.0.0/15, emesso in modalita' normale o in «preserva
+    subnet»): prima bastava che la stringa fosse uno pseudonimo di qualunque
+    tipo, quindi un IP del cliente uguale a uno pseudonimo della vecchia forma
+    10.x passava in chiaro. Effetto collaterale voluto: ri-anonimizzando un
+    export con pseudonimi IPv4 della vecchia forma 10.x/100.x, questi vengono
+    mascherati di nuovo.
+  - La deanonimizzazione ricompone rete + host solo per le reti di «preserva
+    subnet» scritte prima che ogni indirizzo avesse la sua riga: per le altre
+    un indirizzo senza riga non e' stato emesso, e ricomporlo restituiva un
+    IP reale mai visto.
+  - Test in tests/test_lm6_ipv4_ownership.py.
 - **Bug (LM-5): le P.IVA italiane valide restavano in gran parte in chiaro.**
   Il controllo di Luhn aveva la condizione rovesciata e raddoppiava le cifre
   da lasciare com'erano, compreso il controllo: una P.IVA nuda valida veniva

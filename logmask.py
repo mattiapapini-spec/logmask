@@ -346,6 +346,46 @@ class Vault:
                     "per questo materiale.") from None
         self._cache[bidx] = pseudo
 
+    def owns_ipv4(self, value: str) -> bool:
+        """True se value e' un NOSTRO IPv4 sintetico: un indirizzo in
+        198.18.0.0/15 emesso come ipv4 (modalita' normale) o ipv4sub
+        («preserva subnet»).
+
+        v0.27.9 (LM-6): owns() guarda tutte le righe senza kind. Per un IP
+        reale non basta: un indirizzo del cliente uguale per caso a un nostro
+        pseudonimo di un altro tipo, o a uno della vecchia forma 10.x/100.x,
+        sarebbe passato in chiaro come "gia' nostro".
+        """
+        try:
+            ip = ipaddress.IPv4Address(value.strip())
+        except ValueError:
+            return False
+        if ip not in _PSEUDO_IPV4_NET:
+            return False
+        return self.db.execute(
+            "SELECT 1 FROM mappings WHERE pseudonym = ?"
+            " AND kind IN ('ipv4', 'ipv4sub') LIMIT 1", (str(ip),),
+        ).fetchone() is not None
+
+    def ipv4_net_is_legacy(self, pnet: str) -> bool:
+        """True se la /24 di «preserva subnet» pnet e' stata creata prima che
+        il vault registrasse gli indirizzi composti (kind ipv4sub, v0.27.9).
+
+        Solo per queste reti la deanonimizzazione puo' ricomporre un indirizzo
+        da rete e host: dopo, ogni indirizzo emesso ha la sua riga, e
+        ricomporne uno senza riga vorrebbe dire inventare un IP mai emesso
+        (LM-6). Senza nessuna riga ipv4sub tutte le reti sono vecchie.
+        """
+        row = self.db.execute(
+            "SELECT first_seen FROM mappings WHERE pseudonym = ?"
+            " AND kind = 'ipv4net'", (pnet,)).fetchone()
+        if row is None:
+            return False
+        first_bind = self.db.execute(
+            "SELECT MIN(first_seen) FROM mappings WHERE kind = 'ipv4sub'"
+        ).fetchone()[0]
+        return first_bind is None or row[0] < first_bind
+
     def ipv4_net_has_hosts(self, pnet: str) -> bool:
         """True se la /24 sintetica pnet contiene gia' un IPv4 della modalita'
         normale (kind ipv4). Ricerca per intervallo sull'indice di pseudonym:
@@ -1070,6 +1110,9 @@ def pseudo_ipv4(seed: bytes, original: str, opt: Options) -> str:
     return f"198.{scope}.{seed[0] & 0x7F}.{seed[1]}"
 
 
+# Lo spazio degli IPv4 sintetici (RFC 2544), vedi _pseudo_ipv4_scope_octet.
+_PSEUDO_IPV4_NET = ipaddress.IPv4Network("198.18.0.0/15")
+
 # v0.27.9: bit del terzo ottetto che distingue le /24 di «preserva subnet».
 _SUBNET_NET_BIT = 0x80
 
@@ -1094,7 +1137,7 @@ def pseudo_ipv4_subnet(vault: Vault, original: str, opt: Options) -> str:
         return original
     # Come _map (v0.18.0): un indirizzo che e' gia' un NOSTRO pseudonimo resta
     # com'e', cosi' ri-anonimizzare un export gia' trattato non cambia i token.
-    if vault.owns(original):
+    if vault.owns_ipv4(original):
         return original
     net = ".".join(original.split(".")[:3])
     host = original.split(".")[3]
@@ -1319,7 +1362,10 @@ class Anonymizer:
         # (ri-anonimizzare un export gia' trattato non deve cambiare i token);
         # se ha solo la forma di uno pseudonimo ma non e' nostro, prosegue e
         # viene mascherato come qualsiasi altro dato (fail-closed).
-        if PSEUDO_RX.fullmatch(raw) and self.vault.owns(raw):
+        if PSEUDO_RX.fullmatch(raw) and (
+                self.vault.owns_ipv4(raw) if kind == "ipv4"
+                else self.vault.owns(raw)):
+            # v0.27.9 (LM-6): per un IPv4 conta solo un nostro IPv4 sintetico.
             return raw
         norm = (norm or raw).lower()
         if kind == "fqdn" and "." not in norm:          # v0.18.0: nome corto
@@ -2120,8 +2166,12 @@ class Deanonymizer:
         # subnet mode: pseudo-IP was assembled from two mappings
         if re.fullmatch(r"(?:198\.(?:18|19)\.\d{1,3}\.\d{1,3}|(?:10|100)\.\d{1,3}\.\d{1,3}\.\d{1,3})", tok):
             net, _, host = tok.rpartition(".")
-            onet = self.vault.reverse(net)
-            ohost = self.vault.reverse(host)
+            # v0.27.9 (LM-6): solo per le reti scritte prima che gli indirizzi
+            # composti avessero la loro riga; altrimenti un indirizzo senza
+            # riga non e' stato emesso da noi e ricomporlo inventerebbe un IP.
+            onet = (self.vault.reverse(net)
+                    if self.vault.ipv4_net_is_legacy(net) else None)
+            ohost = self.vault.reverse(host) if onet else None
             if onet and ohost:
                 self.hits["resolved"] += 1
                 return f"{onet}.{ohost}"
