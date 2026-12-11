@@ -1,5 +1,28 @@
 # Changelog
 
+## Non rilasciato (0.27.9) - «preserva subnet» come permutazione vera sull'intero vault
+
+- **Bug**: nello stesso tenant, un export con «preserva subnet» e uno senza
+  potevano dare lo stesso indirizzo sintetico a due IP reali diversi. Rete e
+  host erano due mappature iniettive, ma l'indirizzo composto non era
+  registrato nel vault, e la modalita' normale pesca nello stesso spazio
+  198.18.0.0/15: in una prova con una /24 intera in «preserva subnet» e
+  65.000 IP interni in modalita' normale, 253 indirizzi su 256 finivano a due
+  macchine diverse, e la deanonimizzazione ne riportava in chiaro una sola.
+- **Fix**: lo spazio si divide per /24. La modalita' normale usa il terzo
+  ottetto 0-127, «preserva subnet» 128-255 (128 reti /24 per ambito invece di
+  256). Le righe gia' nel vault restano valide: le /24 di «preserva subnet»
+  scritte prima sono comunque evitate dalla modalita' normale, e una /24 che
+  contiene gia' indirizzi della normale non viene data a «preserva subnet».
+  L'indirizzo composto si registra nel vault (kind `ipv4sub`, `Vault.bind`):
+  il vincolo UNIQUE su `pseudonym` lo prenota anche contro le corse fra
+  connessioni e, se fosse gia' di un altro IP, l'anonimizzazione si ferma
+  con un errore invece di fondere due macchine.
+- Un indirizzo di «preserva subnet» ora e' riconosciuto come nostro
+  (`owns`): ri-anonimizzare un export gia' trattato non lo cambia piu'.
+- Nuovi test (tests/test_subnet_permutation.py): modalita' miste nei due
+  ordini, round-trip, vault scritti con la versione precedente, `bind`.
+
 ## 0.27.8 - logmask installabile come libreria
 
 - **pyproject.toml**: logmask si installa con pip (anche da git con un tag

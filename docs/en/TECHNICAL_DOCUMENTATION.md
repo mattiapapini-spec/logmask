@@ -215,7 +215,7 @@ Key controls:
 - **IP policy** — `do not anonymize IPs` / `anonymize internal IPs only` / `anonymize all IPs`. Default: **all**.
 - **URL policy** — `do not anonymize URLs` / `customer hosts only` / `mask all URLs`. Default: **all**. Credentials and sensitive query values are always handled regardless of this setting.
 - **Safe mode** — elide unclassified fields (fail-closed). Recommended on.
-- **Preserve subnet** — keep the /24 grouping of anonymized IPv4s.
+- **Preserve subnet** — keep the /24 grouping of anonymized IPv4s. Up to 128 /24 networks per scope (internal, external); the synthetic /24s of this mode are never used by the normal mode, so both kinds of export can share a tenant without two different IPs getting the same synthetic address.
 - **Mask tenant public networks** — mask the CIDRs in `tenant_networks.txt` even under "internal IPs only".
 - **Vendor kit** — force a specific kit, or leave on auto-detect.
 - **Workflow profile** — apply a coherent preset (see below).

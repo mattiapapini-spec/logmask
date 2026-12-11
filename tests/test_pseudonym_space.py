@@ -95,7 +95,7 @@ class ExhaustionIsExplainedTests(unittest.TestCase):
                 for b in range(256):
                     anon.process(f"10.{a}.{b}.1")
         message = str(ctx.exception)
-        self.assertIn("256", message)
+        self.assertIn("128", message)   # v0.27.9: meta' alta di ogni /16
         self.assertIn("subnet", message.lower())
         tmp.cleanup()
 
