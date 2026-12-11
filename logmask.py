@@ -45,6 +45,7 @@ from vendor_kits import (
 from dlp import (
     WELL_KNOWN_GUIDS,
     apply as apply_dlp,
+    valid_vat as _valid_vat,
     apply_field as apply_dlp_field,
     normalize_dlp_policy,
 )
@@ -169,17 +170,62 @@ class PseudonymSpaceExhausted(RuntimeError):
     """
 
 
+class VaultIntegrityError(RuntimeError):
+    """Il vault contiene gia' due valori diversi con lo stesso pseudonimo.
+
+    Succede solo in un vault scritto senza il vincolo UNIQUE su pseudonym:
+    la deanonimizzazione di quello pseudonimo e' ambigua. Non si ripara da
+    soli (quale dei due valori e' quello giusto lo sa solo chi ha prodotto gli
+    export), quindi il vault non si apre.
+    """
+
+
 class Vault:
     def __init__(self, path: Path, master: bytes):
         path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path, timeout=30.0)   # v0.20.2: attesa sul lock
         self.db.executescript(SCHEMA)
+        self._ensure_unique_pseudonym()
         self.master = master
         self._cache: dict[str, str] = {}
         # v0.23.4: quante volte si e' dovuto rinunciare al raggruppamento
         # per subnet perche' lo spazio delle reti sintetiche era pieno.
         self.subnet_overflow = 0
         self._owned: dict[str, bool] = {}       # v0.18.0: cache di owns()
+
+    def _ensure_unique_pseudonym(self) -> None:
+        """Ogni pseudonimo appartiene a un solo valore, di qualunque kind.
+
+        v0.27.9 (LM-4). Il vincolo sta nello SCHEMA, ma CREATE TABLE IF NOT
+        EXISTS non tocca una tabella gia' esistente: un vault scritto da una
+        versione senza il vincolo resterebbe senza. Qui si controlla che ci
+        sia un indice UNIQUE sulla sola colonna pseudonym e, se manca, lo si
+        crea dopo aver verificato che non ci siano duplicati. Il vincolo e'
+        su pseudonym da solo, non su (kind, pseudonym): reverse() cerca per
+        pseudonimo senza kind, quindi due kind con lo stesso pseudonimo
+        sarebbero comunque ambigui. Nessuna riga viene cambiata o cancellata.
+        """
+        for row in self.db.execute("PRAGMA index_list(mappings)").fetchall():
+            name, unique = row[1], row[2]
+            if not unique:
+                continue
+            cols = [r[2] for r in self.db.execute(
+                "SELECT * FROM pragma_index_info(?)", (name,)).fetchall()]
+            if cols == ["pseudonym"]:
+                return
+        dups = self.db.execute(
+            "SELECT COUNT(*) FROM (SELECT pseudonym FROM mappings"
+            " GROUP BY pseudonym HAVING COUNT(*) > 1)").fetchone()[0]
+        if dups:
+            raise VaultIntegrityError(
+                f"il vault contiene {dups} pseudonimi assegnati a piu' valori "
+                "diversi (scritto da una versione senza il vincolo di "
+                "unicita'): la deanonimizzazione sarebbe ambigua. Il vault non "
+                "e' stato modificato; tienilo da parte e usa un tenant nuovo.")
+        self.db.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_mappings_pseudonym"
+            " ON mappings(pseudonym)")
+        self.db.commit()
 
     def owns(self, pseudonym: str) -> bool:
         """True se lo pseudonimo e' stato emesso da QUESTO vault (tenant).
@@ -206,7 +252,15 @@ class Vault:
             self._owned[pseudonym] = res
         return res
 
-    def get_or_create(self, kind: str, norm: str, raw: str, builder) -> str:
+    def get_or_create(self, kind: str, norm: str, raw: str, builder,
+                      reject=None) -> str:
+        """Pseudonimo di (kind, norm), creato al primo uso.
+
+        reject (v0.27.9): predicato facoltativo sullo pseudonimo candidato.
+        Se torna True il candidato si scarta come se fosse gia' occupato:
+        serve a tenere separate le parti dello spazio IPv4 sintetico usate
+        dalla modalita' normale e da «preserva subnet».
+        """
         bidx = blind_index(self.master, kind, norm)
         if bidx in self._cache:
             return self._cache[bidx]
@@ -237,7 +291,7 @@ class Vault:
             clash = self.db.execute(
                 "SELECT 1 FROM mappings WHERE pseudonym=?", (pseudo,)
             ).fetchone()
-            if clash:
+            if clash or (reject is not None and reject(pseudo)):
                 continue
             try:
                 self.db.execute(
@@ -259,6 +313,56 @@ class Vault:
             f"spazio pseudonimi esaurito per '{kind}': il vault di questo "
             "cliente ha gia' usato tutti i valori disponibili. Usa Reset vault "
             "oppure un tenant separato per questo materiale.")
+
+    def bind(self, kind: str, norm: str, raw: str, pseudo: str) -> None:
+        """Registra uno pseudonimo GIA' costruito altrove (v0.27.9).
+
+        Serve all'indirizzo completo di «preserva subnet», composto da due
+        mappature (rete e host): registrarlo come riga a se' lo rende un
+        nostro pseudonimo (owns, reverse) e soprattutto lo prenota, cosi' il
+        vincolo UNIQUE sulla colonna pseudonym impedisce che lo stesso
+        indirizzo sintetico venga dato a un altro IP reale. Se lo pseudonimo
+        e' gia' di un altro valore non si ripiega: si alza
+        PseudonymSpaceExhausted (fail-closed, come in get_or_create).
+        """
+        bidx = blind_index(self.master, kind, norm)
+        if self._cache.get(bidx) == pseudo:
+            return
+        try:
+            self.db.execute(
+                "INSERT INTO mappings(bidx,kind,pseudonym,orig_enc,hits)"
+                " VALUES(?,?,?,?,1)",
+                (bidx, kind, pseudo, encrypt(self.master, raw)),
+            )
+        except sqlite3.IntegrityError:
+            row = self.db.execute(
+                "SELECT pseudonym FROM mappings WHERE bidx=?", (bidx,)
+            ).fetchone()
+            if row is None or row[0] != pseudo:
+                raise PseudonymSpaceExhausted(
+                    f"lo pseudonimo {pseudo} e' gia' assegnato a un altro valore "
+                    "in questo vault: nessun ripiego, per non fondere due "
+                    "entita' diverse. Usa un tenant separato oppure Reset vault "
+                    "per questo materiale.") from None
+        self._cache[bidx] = pseudo
+
+    def ipv4_net_has_hosts(self, pnet: str) -> bool:
+        """True se la /24 sintetica pnet contiene gia' un IPv4 della modalita'
+        normale (kind ipv4). Ricerca per intervallo sull'indice di pseudonym:
+        '/' e' il carattere che segue '.', quindi [pnet + '.', pnet + '/')
+        contiene esattamente gli indirizzi della /24 (v0.27.9)."""
+        return self.db.execute(
+            "SELECT 1 FROM mappings WHERE pseudonym >= ? AND pseudonym < ?"
+            " AND kind = 'ipv4' LIMIT 1",
+            (pnet + ".", pnet + "/"),
+        ).fetchone() is not None
+
+    def is_ipv4_subnet_net(self, pnet: str) -> bool:
+        """True se la /24 sintetica pnet e' riservata a «preserva subnet»."""
+        return self.db.execute(
+            "SELECT 1 FROM mappings WHERE pseudonym = ? AND kind = 'ipv4net'"
+            " LIMIT 1", (pnet,),
+        ).fetchone() is not None
 
     def register_alias(self, kind: str, norm: str, raw: str, pseudo: str) -> None:
         """Registra una mappatura secondaria (v0.20.3).
@@ -952,43 +1056,75 @@ def pseudo_ipv4(seed: bytes, original: str, opt: Options) -> str:
     except ValueError:
         return original
     scope = _pseudo_ipv4_scope_octet(original, opt)
+    # v0.27.9: la modalita' normale usa solo le /24 con il terzo ottetto
+    # 0-127; quelle 128-255 sono di «preserva subnet» (_SUBNET_NET_BIT).
+    # Prima le due modalita' pescavano nelle stesse /24 e la normale, che
+    # sparge gli indirizzi a caso, ne occupava quasi tutte: dopo un export di
+    # un paio di migliaia di IP «preserva subnet» non trovava piu' una /24
+    # libera. Gli indirizzi gia' nel vault restano quelli: cambia solo dove
+    # cadono i nuovi.
     # v0.23.4: seed[1] usa tutti i 256 valori. Con "or 1" gli indirizzi
     # disponibili erano 65.280 invece di 65.536, e soprattutto la stessa scelta
     # nel builder dell'ottetto host lasciava 255 posti per 256 valori possibili:
     # un export che toccava tutti gli host di una subnet falliva per forza.
-    return f"198.{scope}.{seed[0]}.{seed[1]}"
+    return f"198.{scope}.{seed[0] & 0x7F}.{seed[1]}"
+
+
+# v0.27.9: bit del terzo ottetto che distingue le /24 di «preserva subnet».
+_SUBNET_NET_BIT = 0x80
 
 
 def pseudo_ipv4_subnet(vault: Vault, original: str, opt: Options) -> str:
-    """Map network and host parts separately so /24 grouping survives."""
+    """Map network and host parts separately so /24 grouping survives.
+
+    v0.27.9 - permutazione vera sull'intero vault. Rete e host sono due
+    mappature iniettive, quindi dentro «preserva subnet» due IP diversi
+    avevano gia' indirizzi diversi; ma l'indirizzo composto non era registrato
+    da nessuna parte, e la modalita' normale (stesso spazio 198.18.0.0/15)
+    poteva darlo a un altro IP reale: due macchine fuse nello stesso token, e
+    deanonimizzazione ambigua. Ora le due modalita' si dividono lo spazio per
+    /24 (una /24 sintetica e' o di «preserva subnet» o della modalita'
+    normale, mai di entrambe) e l'indirizzo composto si registra nel vault
+    (kind ipv4sub), cosi' il vincolo UNIQUE lo prenota anche contro le corse
+    fra connessioni.
+    """
     try:
         ipaddress.IPv4Address(original)
     except ValueError:
+        return original
+    # Come _map (v0.18.0): un indirizzo che e' gia' un NOSTRO pseudonimo resta
+    # com'e', cosi' ri-anonimizzare un export gia' trattato non cambia i token.
+    if vault.owns(original):
         return original
     net = ".".join(original.split(".")[:3])
     host = original.split(".")[3]
 
     def net_builder(seed: bytes) -> str:
         scope = _pseudo_ipv4_scope_octet(original, opt)
-        return f"198.{scope}.{seed[0]}"
+        return f"198.{scope}.{seed[0] | _SUBNET_NET_BIT}"
 
     try:
-        pnet = vault.get_or_create("ipv4net", net, net, net_builder)
+        pnet = vault.get_or_create("ipv4net", net, net, net_builder,
+                                   reject=vault.ipv4_net_has_hosts)
     except PseudonymSpaceExhausted:
         # v0.23.4: "preserva subnet" assegna una /24 sintetica a ogni /24 reale,
-        # e in 198.18.0.0/15 ce ne stanno 256 per ambito: e' il limite della
-        # modalita', non un guasto. Si dice chiaramente cosa fare invece di
+        # e in 198.18.0.0/15 ce ne stanno 128 per ambito (v0.27.9: la meta'
+        # alta di ogni /16, l'altra e' della modalita' normale; prima erano
+        # 256): e' il limite della modalita', non un guasto. Si dice chiaramente cosa fare invece di
         # ripiegare su un altro schema, che rischierebbe di assegnare lo stesso
         # indirizzo sintetico a due indirizzi reali diversi - una fusione
         # silenziosa di due macchine, molto peggio di un errore esplicito.
         vault.subnet_overflow += 1
         raise PseudonymSpaceExhausted(
-            "«Preserva subnet» puo' rappresentare al massimo 256 reti /24 per "
-            "ambito e questo cliente le ha gia' usate tutte. Disattiva "
-            "«preserva subnet» per questo export, oppure usa un tenant "
-            "separato.") from None
+            "«Preserva subnet» non ha piu' reti /24 sintetiche libere per "
+            "questo cliente: sono al massimo 128 per ambito, e in un vault "
+            "scritto prima della 0.27.9 alcune possono essere gia' occupate "
+            "da indirizzi della modalita' normale. Disattiva «preserva "
+            "subnet» per questo export, oppure usa un tenant separato.") from None
     phost = vault.get_or_create("ipv4host", host, host, lambda s: str(s[0]))
-    return f"{pnet}.{phost}"
+    pseudo = f"{pnet}.{phost}"
+    vault.bind("ipv4sub", original, original, pseudo)
+    return pseudo
 
 
 def pseudo_ipv6(seed: bytes, original: str, opt: Options) -> str:
@@ -1203,7 +1339,11 @@ class Anonymizer:
                 self.counts[kind] += 1
                 return pseudo
         builder = lambda seed: BUILDERS[kind](seed, norm, self.opt)  # noqa: E731
-        pseudo = self.vault.get_or_create(kind, norm, raw, builder)
+        reject = None
+        if kind == "ipv4":
+            # v0.27.9: le /24 sintetiche di «preserva subnet» sono riservate.
+            reject = lambda p: self.vault.is_ipv4_subnet_net(p.rpartition(".")[0])  # noqa: E731
+        pseudo = self.vault.get_or_create(kind, norm, raw, builder, reject=reject)
         if kind == "fqdn" and "." in norm and "." in pseudo:
             label = norm.split(".", 1)[0]
             root = pseudo.split(".", 1)[0]
@@ -2923,34 +3063,9 @@ VAT_EU_RX = re.compile(
     r")(?![A-Za-z0-9])")
 
 
-def _luhn_ok(digits: str) -> bool:
-    total, parity = 0, len(digits) % 2
-    for index, char in enumerate(digits):
-        value = int(char)
-        if index % 2 != parity:
-            value *= 2
-            if value > 9:
-                value -= 9
-        total += value
-    return total % 10 == 0
-
-
-def _valid_vat(value: str) -> bool:
-    """Partita IVA formalmente valida.
-
-    Le 11 cifre nude sono una forma comunissima anche fuori dalla fiscalita'
-    (identificativi, timestamp, numeri di record): senza il controllo di Luhn
-    una P.IVA nuda produrrebbe una valanga di falsi positivi nei log. Per gli
-    altri paesi si richiede il prefisso nazionale, che e' gia' inequivocabile.
-    """
-    compact = re.sub(r"[ .\-]", "", value or "").upper()
-    if not 8 <= len(compact) <= 14:
-        return False
-    if compact.startswith("IT") and len(compact) == 13 and compact[2:].isdigit():
-        return _luhn_ok(compact[2:])
-    if compact.isdigit():
-        return len(compact) == 11 and _luhn_ok(compact)
-    return bool(re.fullmatch(r"[A-Z]{2}[A-Z0-9]{6,12}", compact))
+# v0.27.9 (LM-5): qui c'era una seconda copia di _luhn_ok e _valid_vat, con
+# lo stesso difetto di dlp.py (condizione di Luhn rovesciata). Una copia sola,
+# in dlp, cosi' una correzione non puo' restare a meta'.
 
 
 # -------------------------------------------- v0.25.0: indirizzi IT e inglesi

@@ -215,7 +215,7 @@ Controlli principali:
 - **Policy IP** — `non anonimizzare IP` / `solo IP interni` / `tutti gli IP`. Default: **tutti**.
 - **Policy URL** — `non anonimizzare URL` / `solo host del cliente` / `tutti gli URL`. Default: **tutti**. Le credenziali e i valori di query sensibili vengono comunque trattati, indipendentemente da questa scelta.
 - **Safe mode** — elide i campi non classificati (fail-closed). Consigliata attiva.
-- **Preserva subnet** — mantiene il raggruppamento /24 degli IPv4 anonimizzati.
+- **Preserva subnet** — mantiene il raggruppamento /24 degli IPv4 anonimizzati. Fino a 128 reti /24 per ambito (interno, esterno); le /24 sintetiche di questa modalità non sono mai usate dalla modalità normale, quindi i due tipi di export possono stare nello stesso tenant senza che due IP diversi ricevano lo stesso indirizzo sintetico.
 - **Maschera reti pubbliche del tenant** — maschera i CIDR di `tenant_networks.txt` anche con "solo IP interni".
 - **Kit vendor** — forza un kit specifico, oppure lascia il rilevamento automatico.
 - **Profilo di lavoro** — applica un preset coerente (vedi sotto).

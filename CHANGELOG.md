@@ -1,5 +1,52 @@
 # Changelog
 
+## Non rilasciato (0.27.9) - i tre bug noti: «preserva subnet», unicita' degli pseudonimi, P.IVA
+
+- **Bug**: nello stesso tenant, un export con «preserva subnet» e uno senza
+  potevano dare lo stesso indirizzo sintetico a due IP reali diversi. Rete e
+  host erano due mappature iniettive, ma l'indirizzo composto non era
+  registrato nel vault, e la modalita' normale pesca nello stesso spazio
+  198.18.0.0/15: in una prova con una /24 intera in «preserva subnet» e
+  65.000 IP interni in modalita' normale, 253 indirizzi su 256 finivano a due
+  macchine diverse, e la deanonimizzazione ne riportava in chiaro una sola.
+  (Quella prova oggi non entrerebbe in un vault: vedi la capienza sotto.)
+- **Fix**: lo spazio si divide per /24. La modalita' normale usa il terzo
+  ottetto 0-127, «preserva subnet» 128-255 (128 reti /24 per ambito invece di
+  256), quindi la modalita' normale ha 32.768 indirizzi per ambito invece di
+  65.536. Le righe gia' nel vault restano valide: le /24 di «preserva subnet»
+  scritte prima sono comunque evitate dalla modalita' normale, e una /24 che
+  contiene gia' indirizzi della normale non viene data a «preserva subnet».
+  L'indirizzo composto si registra nel vault (kind `ipv4sub`, `Vault.bind`):
+  il vincolo UNIQUE su `pseudonym` lo prenota anche contro le corse fra
+  connessioni e, se fosse gia' di un altro IP, l'anonimizzazione si ferma
+  con un errore invece di fondere due macchine.
+- In un vault scritto prima con molti IP in modalita' normale (dal migliaio
+  e mezzo in su, sparsi su tutte le /24) «preserva subnet» puo' non trovare
+  piu' /24 libere nella meta' alta: l'errore ora lo dice, invece di parlare
+  solo delle 128 reti gia' usate.
+- Un indirizzo di «preserva subnet» ora e' riconosciuto come nostro
+  (`owns`): ri-anonimizzare un export gia' trattato non lo cambia piu'.
+- Nuovi test (tests/test_subnet_permutation.py): modalita' miste nei due
+  ordini, round-trip, vault scritti con la versione precedente, `bind`.
+- **Vincolo di unicita' degli pseudonimi garantito anche sui vault vecchi
+  (LM-4).** Lo schema dichiara `pseudonym UNIQUE`, ma `CREATE TABLE IF NOT
+  EXISTS` non cambia una tabella esistente: un vault scritto senza il
+  vincolo restava senza. All'apertura il vault controlla l'indice e, se
+  manca, lo crea dopo aver verificato che non ci siano duplicati; con
+  duplicati non si apre (`VaultIntegrityError`) e non viene toccato. Il
+  vincolo resta su `pseudonym` da solo, piu' forte di `UNIQUE(kind,
+  pseudonym)`: `reverse()` cerca senza kind. Test in
+  tests/test_vault_unique_pseudonym.py, con un vault sintetico vecchio.
+- **Bug (LM-5): le P.IVA italiane valide restavano in gran parte in chiaro.**
+  Il controllo di Luhn aveva la condizione rovesciata e raddoppiava le cifre
+  da lasciare com'erano, compreso il controllo: una P.IVA nuda valida veniva
+  riconosciuta circa una volta su dieci (185 su 200 mancate nel test nuovo).
+  Corretto, e la seconda copia identica in logmask.py e' stata tolta: ora
+  c'e' una sola implementazione, in dlp.py. Test in tests/test_vat_luhn.py:
+  1000 P.IVA sintetiche generate con l'algoritmo dell'Agenzia delle Entrate,
+  tutte riconosciute, nude e con IT; con il controllo sbagliato tutte
+  rifiutate.
+
 ## 0.27.8 - logmask installabile come libreria
 
 - **pyproject.toml**: logmask si installa con pip (anche da git con un tag
