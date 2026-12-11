@@ -9,15 +9,21 @@
   198.18.0.0/15: in una prova con una /24 intera in «preserva subnet» e
   65.000 IP interni in modalita' normale, 253 indirizzi su 256 finivano a due
   macchine diverse, e la deanonimizzazione ne riportava in chiaro una sola.
+  (Quella prova oggi non entrerebbe in un vault: vedi la capienza sotto.)
 - **Fix**: lo spazio si divide per /24. La modalita' normale usa il terzo
   ottetto 0-127, «preserva subnet» 128-255 (128 reti /24 per ambito invece di
-  256). Le righe gia' nel vault restano valide: le /24 di «preserva subnet»
+  256), quindi la modalita' normale ha 32.768 indirizzi per ambito invece di
+  65.536. Le righe gia' nel vault restano valide: le /24 di «preserva subnet»
   scritte prima sono comunque evitate dalla modalita' normale, e una /24 che
   contiene gia' indirizzi della normale non viene data a «preserva subnet».
   L'indirizzo composto si registra nel vault (kind `ipv4sub`, `Vault.bind`):
   il vincolo UNIQUE su `pseudonym` lo prenota anche contro le corse fra
   connessioni e, se fosse gia' di un altro IP, l'anonimizzazione si ferma
   con un errore invece di fondere due macchine.
+- In un vault scritto prima con molti IP in modalita' normale (dal migliaio
+  e mezzo in su, sparsi su tutte le /24) «preserva subnet» puo' non trovare
+  piu' /24 libere nella meta' alta: l'errore ora lo dice, invece di parlare
+  solo delle 128 reti gia' usate.
 - Un indirizzo di «preserva subnet» ora e' riconosciuto come nostro
   (`owns`): ri-anonimizzare un export gia' trattato non lo cambia piu'.
 - Nuovi test (tests/test_subnet_permutation.py): modalita' miste nei due

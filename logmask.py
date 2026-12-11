@@ -1116,10 +1116,11 @@ def pseudo_ipv4_subnet(vault: Vault, original: str, opt: Options) -> str:
         # silenziosa di due macchine, molto peggio di un errore esplicito.
         vault.subnet_overflow += 1
         raise PseudonymSpaceExhausted(
-            "«Preserva subnet» puo' rappresentare al massimo 128 reti /24 per "
-            "ambito e questo cliente le ha gia' usate tutte. Disattiva "
-            "«preserva subnet» per questo export, oppure usa un tenant "
-            "separato.") from None
+            "«Preserva subnet» non ha piu' reti /24 sintetiche libere per "
+            "questo cliente: sono al massimo 128 per ambito, e in un vault "
+            "scritto prima della 0.27.9 alcune possono essere gia' occupate "
+            "da indirizzi della modalita' normale. Disattiva «preserva "
+            "subnet» per questo export, oppure usa un tenant separato.") from None
     phost = vault.get_or_create("ipv4host", host, host, lambda s: str(s[0]))
     pseudo = f"{pnet}.{phost}"
     vault.bind("ipv4sub", original, original, pseudo)
