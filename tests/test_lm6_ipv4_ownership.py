@@ -13,7 +13,24 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from logmask import ORDER, Anonymizer, Deanonymizer, Options, Vault, encrypt
+from logmask import ORDER, Anonymizer, Deanonymizer, Options, Vault
+
+
+def legacy_vault(path, rows):
+    """Un vault come lo scriveva la versione precedente: righe gia' presenti
+    alla prima apertura con questa versione."""
+    import sqlite3
+
+    from logmask import SCHEMA, blind_index, encrypt
+    db = sqlite3.connect(path)
+    db.executescript(SCHEMA)
+    for kind, norm, pseudo in rows:
+        db.execute("INSERT INTO mappings(bidx,kind,pseudonym,orig_enc,hits)"
+                   " VALUES(?,?,?,?,1)",
+                   (blind_index(b"A" * 32, kind, norm), kind, pseudo,
+                    encrypt(b"A" * 32, norm)))
+    db.commit()
+    db.close()
 
 
 class _Base(unittest.TestCase):
@@ -77,21 +94,47 @@ class RecompositionTests(_Base):
         self.assertEqual(self.deanon().process(f"x {a} y"), "x 10.1.2.3 y")
 
     def test_legacy_net_is_still_recomposed(self):
-        """Rete scritta prima delle righe ipv4sub: il ripiego serve ancora."""
-        self.vault.db.execute(
-            "INSERT INTO mappings(bidx,kind,pseudonym,orig_enc,hits,first_seen)"
-            " VALUES('legacy-net','ipv4net','198.18.5',?,1,'2026-01-01 00:00:00')",
-            (encrypt(b"A" * 32, "10.5.5"),))
-        self.vault.get_or_create("ipv4host", "9", "9", lambda s: "200")
-        self.anon(True).process("10.1.2.3")   # dopo: esiste una riga ipv4sub
+        """Rete scritta dalla versione precedente: il ripiego serve ancora,
+        anche dopo che il vault ha cominciato a registrare gli indirizzi."""
+        self.vault.db.close()
+        path = Path(self.tmp.name) / "old.db"
+        legacy_vault(path, [("ipv4net", "10.5.5", "198.18.5"),
+                            ("ipv4host", "9", "200")])
+        self.vault = Vault(path, b"A" * 32)
+        self.anon(True).process("10.1.2.3")
         self.assertTrue(self.vault.ipv4_net_is_legacy("198.18.5"))
         self.assertEqual(self.deanon().process("x 198.18.5.200 y"), "x 10.5.5.9 y")
+        # alla riapertura l'elenco non cambia
+        self.vault.db.close()
+        self.vault = Vault(path, b"A" * 32)
+        self.assertTrue(self.vault.ipv4_net_is_legacy("198.18.5"))
 
-    def test_vault_without_ipv4sub_rows_treats_nets_as_legacy(self):
-        self.vault.get_or_create("ipv4net", "10.5.5", "10.5.5", lambda s: "198.18.5")
-        self.vault.get_or_create("ipv4host", "9", "9", lambda s: "200")
-        self.assertEqual(self.deanon().process("198.18.5.200"), "10.5.5.9")
+    def test_new_nets_are_never_legacy(self):
+        """Ne' l'orario (first_seen) ne' un VACUUM cambiano la risposta."""
+        a = self.anon(True).process("10.1.2.3")
+        net = a.rpartition(".")[0]
+        self.vault.db.execute("UPDATE mappings SET first_seen='2000-01-01 00:00:00'")
+        self.vault.db.commit()
+        self.vault.db.execute("VACUUM")
+        self.assertFalse(self.vault.ipv4_net_is_legacy(net))
+        self.vault.db.close()
+        self.vault = Vault(Path(self.tmp.name) / "v.db", b"A" * 32)
+        self.assertFalse(self.vault.ipv4_net_is_legacy(net))
 
+    def test_vault_used_with_lm3_before_lm6(self):
+        """Vault gia' usato con la 0.27.9 senza elenco: vecchie le reti scritte
+        prima della prima riga ipv4sub, compresa quella del primo bind (la rete
+        si crea prima del suo bind: tenerle il ripiego non costa niente)."""
+        self.vault.db.close()
+        path = Path(self.tmp.name) / "mid.db"
+        legacy_vault(path, [("ipv4net", "10.5.5", "198.18.5"),
+                            ("ipv4net", "10.6.6", "198.18.130"),
+                            ("ipv4sub", "10.6.6.1", "198.18.130.4"),
+                            ("ipv4net", "10.7.7", "198.18.131")])
+        self.vault = Vault(path, b"A" * 32)
+        self.assertTrue(self.vault.ipv4_net_is_legacy("198.18.5"))
+        self.assertTrue(self.vault.ipv4_net_is_legacy("198.18.130"))
+        self.assertFalse(self.vault.ipv4_net_is_legacy("198.18.131"))
 
 if __name__ == "__main__":
     unittest.main()

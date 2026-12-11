@@ -186,6 +186,7 @@ class Vault:
         self.db = sqlite3.connect(path, timeout=30.0)   # v0.20.2: attesa sul lock
         self.db.executescript(SCHEMA)
         self._ensure_unique_pseudonym()
+        self._mark_legacy_ipv4_nets()
         self.master = master
         self._cache: dict[str, str] = {}
         # v0.23.4: quante volte si e' dovuto rinunciare al raggruppamento
@@ -225,6 +226,34 @@ class Vault:
         self.db.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS uq_mappings_pseudonym"
             " ON mappings(pseudonym)")
+        self.db.commit()
+
+    def _mark_legacy_ipv4_nets(self) -> None:
+        """Elenca, una volta sola, le reti di «preserva subnet» scritte prima
+        che ogni indirizzo composto avesse la sua riga ipv4sub (v0.27.9, LM-6).
+
+        Si fa alla prima apertura con questa versione: sono vecchie le reti
+        gia' nel vault, tranne quelle create dopo la prima riga ipv4sub se il
+        vault e' gia' stato usato con la 0.27.9 senza questo elenco. L'elenco
+        e' una tabella a se' e non dipende da orario o rowid nel tempo (un
+        VACUUM puo' rinumerare i rowid). Una versione precedente che scriva di
+        nuovo sul vault dopo questa crea reti che non entrano nell'elenco.
+        """
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS legacy_ipv4net (pseudonym TEXT PRIMARY KEY)")
+        if self.db.execute(
+                "SELECT 1 FROM meta WHERE key = 'legacy_ipv4net_done'").fetchone():
+            return
+        first_bind = self.db.execute(
+            "SELECT MIN(rowid) FROM mappings WHERE kind = 'ipv4sub'").fetchone()[0]
+        self.db.execute(
+            "INSERT OR IGNORE INTO legacy_ipv4net(pseudonym)"
+            " SELECT pseudonym FROM mappings WHERE kind = 'ipv4net'"
+            " AND (? IS NULL OR rowid < ?)", (first_bind, first_bind))
+        self.db.execute(
+            "INSERT OR IGNORE INTO meta(key, value) VALUES('legacy_ipv4net_done', '1')")
         self.db.commit()
 
     def owns(self, pseudonym: str) -> bool:
@@ -356,8 +385,11 @@ class Vault:
         pseudonimo di un altro tipo, o a uno della vecchia forma 10.x/100.x,
         sarebbe passato in chiaro come "gia' nostro".
         """
+        v = value.strip()
+        if not v.startswith(("198.18.", "198.19.")):   # il caso comune, senza parsing
+            return False
         try:
-            ip = ipaddress.IPv4Address(value.strip())
+            ip = ipaddress.IPv4Address(v)
         except ValueError:
             return False
         if ip not in _PSEUDO_IPV4_NET:
@@ -369,22 +401,20 @@ class Vault:
 
     def ipv4_net_is_legacy(self, pnet: str) -> bool:
         """True se la /24 di «preserva subnet» pnet e' stata creata prima che
-        il vault registrasse gli indirizzi composti (kind ipv4sub, v0.27.9).
+        il vault registrasse gli indirizzi composti (kind ipv4sub, v0.27.9):
+        e' nell'elenco scritto alla prima apertura con questa versione
+        (_mark_legacy_ipv4_nets).
 
         Solo per queste reti la deanonimizzazione puo' ricomporre un indirizzo
         da rete e host: dopo, ogni indirizzo emesso ha la sua riga, e
         ricomporne uno senza riga vorrebbe dire inventare un IP mai emesso
-        (LM-6). Senza nessuna riga ipv4sub tutte le reti sono vecchie.
+        (LM-6).
         """
-        row = self.db.execute(
-            "SELECT first_seen FROM mappings WHERE pseudonym = ?"
-            " AND kind = 'ipv4net'", (pnet,)).fetchone()
-        if row is None:
-            return False
-        first_bind = self.db.execute(
-            "SELECT MIN(first_seen) FROM mappings WHERE kind = 'ipv4sub'"
-        ).fetchone()[0]
-        return first_bind is None or row[0] < first_bind
+        # Un elenco scritto una volta, non un confronto di orari: first_seen ha
+        # la risoluzione di un secondo e segue l'orologio.
+        return self.db.execute(
+            "SELECT 1 FROM legacy_ipv4net WHERE pseudonym = ?", (pnet,)
+        ).fetchone() is not None
 
     def ipv4_net_has_hosts(self, pnet: str) -> bool:
         """True se la /24 sintetica pnet contiene gia' un IPv4 della modalita'

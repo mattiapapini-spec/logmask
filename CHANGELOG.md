@@ -48,7 +48,14 @@
   - La deanonimizzazione ricompone rete + host solo per le reti di «preserva
     subnet» scritte prima che ogni indirizzo avesse la sua riga: per le altre
     un indirizzo senza riga non e' stato emesso, e ricomporlo restituiva un
-    IP reale mai visto.
+    IP reale mai visto. Le reti vecchie si elencano una volta sola, alla prima
+    apertura del vault con questa versione (tabella `legacy_ipv4net`), quindi
+    non contano ne' l'orologio ne' un VACUUM. Resta un limite: se una versione
+    precedente alla 0.27.9 scrive di nuovo sul vault dopo questa, le reti che
+    crea non sono nell'elenco e i loro indirizzi composti, senza riga, non si
+    deanonimizzano: non usare versioni diverse sullo stesso vault.
+  - Il controllo "e' un nostro IPv4" scarta senza parsing gli indirizzi fuori
+    da 198.18.0.0/15, il caso comune.
   - Test in tests/test_lm6_ipv4_ownership.py.
 - **Bug (LM-5): le P.IVA italiane valide restavano in gran parte in chiaro.**
   Il controllo di Luhn aveva la condizione rovesciata e raddoppiava le cifre
