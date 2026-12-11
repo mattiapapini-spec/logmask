@@ -45,6 +45,7 @@ from vendor_kits import (
 from dlp import (
     WELL_KNOWN_GUIDS,
     apply as apply_dlp,
+    valid_vat as _valid_vat,
     apply_field as apply_dlp_field,
     normalize_dlp_policy,
 )
@@ -3061,34 +3062,9 @@ VAT_EU_RX = re.compile(
     r")(?![A-Za-z0-9])")
 
 
-def _luhn_ok(digits: str) -> bool:
-    total, parity = 0, len(digits) % 2
-    for index, char in enumerate(digits):
-        value = int(char)
-        if index % 2 != parity:
-            value *= 2
-            if value > 9:
-                value -= 9
-        total += value
-    return total % 10 == 0
-
-
-def _valid_vat(value: str) -> bool:
-    """Partita IVA formalmente valida.
-
-    Le 11 cifre nude sono una forma comunissima anche fuori dalla fiscalita'
-    (identificativi, timestamp, numeri di record): senza il controllo di Luhn
-    una P.IVA nuda produrrebbe una valanga di falsi positivi nei log. Per gli
-    altri paesi si richiede il prefisso nazionale, che e' gia' inequivocabile.
-    """
-    compact = re.sub(r"[ .\-]", "", value or "").upper()
-    if not 8 <= len(compact) <= 14:
-        return False
-    if compact.startswith("IT") and len(compact) == 13 and compact[2:].isdigit():
-        return _luhn_ok(compact[2:])
-    if compact.isdigit():
-        return len(compact) == 11 and _luhn_ok(compact)
-    return bool(re.fullmatch(r"[A-Z]{2}[A-Z0-9]{6,12}", compact))
+# v0.27.9 (LM-5): qui c'era una seconda copia di _luhn_ok e _valid_vat, con
+# lo stesso difetto di dlp.py (condizione di Luhn rovesciata). Una copia sola,
+# in dlp, cosi' una correzione non puo' restare a meta'.
 
 
 # -------------------------------------------- v0.25.0: indirizzi IT e inglesi

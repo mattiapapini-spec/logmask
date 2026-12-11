@@ -268,10 +268,20 @@ VAT_EU_RX = re.compile(
 
 
 def _luhn_ok(digits: str) -> bool:
+    """Luhn: si raddoppia una cifra si' e una no partendo dalla penultima da
+    destra; l'ultima (il controllo) non si raddoppia mai. Per le 11 cifre
+    della P.IVA coincide con l'algoritmo dell'Agenzia delle Entrate: cifre in
+    posizione pari (seconda, quarta...) raddoppiate.
+
+    v0.27.9 (LM-5): la condizione era rovesciata e raddoppiava proprio le
+    cifre da lasciare com'erano, compreso il controllo: una P.IVA valida
+    passava solo per caso, circa una volta su dieci, e le altre restavano in
+    chiaro.
+    """
     total, parity = 0, len(digits) % 2
     for index, char in enumerate(digits):
         value = int(char)
-        if index % 2 != parity:
+        if index % 2 == parity:
             value *= 2
             if value > 9:
                 value -= 9

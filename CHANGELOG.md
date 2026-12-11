@@ -1,6 +1,6 @@
 # Changelog
 
-## Non rilasciato (0.27.9) - «preserva subnet» come permutazione vera sull'intero vault
+## Non rilasciato (0.27.9) - i tre bug noti: «preserva subnet», unicita' degli pseudonimi, P.IVA
 
 - **Bug**: nello stesso tenant, un export con «preserva subnet» e uno senza
   potevano dare lo stesso indirizzo sintetico a due IP reali diversi. Rete e
@@ -31,6 +31,15 @@
   vincolo resta su `pseudonym` da solo, piu' forte di `UNIQUE(kind,
   pseudonym)`: `reverse()` cerca senza kind. Test in
   tests/test_vault_unique_pseudonym.py, con un vault sintetico vecchio.
+- **Bug (LM-5): le P.IVA italiane valide restavano in gran parte in chiaro.**
+  Il controllo di Luhn aveva la condizione rovesciata e raddoppiava le cifre
+  da lasciare com'erano, compreso il controllo: una P.IVA nuda valida veniva
+  riconosciuta circa una volta su dieci (185 su 200 mancate nel test nuovo).
+  Corretto, e la seconda copia identica in logmask.py e' stata tolta: ora
+  c'e' una sola implementazione, in dlp.py. Test in tests/test_vat_luhn.py:
+  1000 P.IVA sintetiche generate con l'algoritmo dell'Agenzia delle Entrate,
+  tutte riconosciute, nude e con IT; con il controllo sbagliato tutte
+  rifiutate.
 
 ## 0.27.8 - logmask installabile come libreria
 
