@@ -88,7 +88,7 @@ class DocxMaskingTests(unittest.TestCase):
         raw = build_docx([["Alert su ", "10.0.0.5"]])
         res = docx_anon.anonymize_docx(raw, scrub)
         xml = texts_of(res.data)
-        self.assertIn("b/", xml.replace("<w:b/>", "b/").replace("<ns0:b />", "b/"))
+        self.assertIn("<w:b />", xml)
         self.assertEqual(res.collapsed, 0)
         tmp.cleanup()
 

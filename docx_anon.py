@@ -27,8 +27,11 @@ import io
 import os
 import re
 import shutil
+import threading
+import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass, field
+from xml.sax.saxutils import quoteattr
 
 # v0.24.1: tetto sul contenuto DECOMPRESSO. Il limite upload agisce sul file
 # compresso: un .docx da 200 KB puo' espandersi a 200 MB in memoria (misurato:
@@ -136,9 +139,55 @@ def _segments(paragraph) -> list:
     return segments
 
 
-def _process_part(xml_bytes: bytes, scrub, result: DocxResult) -> bytes:
-    import xml.etree.ElementTree as ET
+# v0.28.0: ElementTree riscrive i prefissi (w: diventa ns0:) e butta le
+# dichiarazioni che nessun elemento usa. In un .docx pero' mc:Ignorable="w14 wp14"
+# cita i prefissi per NOME: senza la loro dichiarazione il file non e' piu' valido
+# e Word puo' rifiutarsi di aprirlo. Qui si serializza con i prefissi originali e
+# si rimettono le dichiarazioni perse. Il registro dei prefissi di ElementTree e'
+# globale, quindi il lucchetto, e alla fine torna com'era.
+_NS_LOCK = threading.Lock()
+_XML_NS = "http://www.w3.org/XML/1998/namespace"
 
+
+def _declared_namespaces(xml_bytes: bytes) -> dict[str, str]:
+    """prefisso -> uri; se un prefisso e' ridefinito piu' sotto vale il primo."""
+    found: dict[str, str] = {}
+    for _event, (prefix, uri) in ET.iterparse(io.BytesIO(xml_bytes), events=("start-ns",)):
+        found.setdefault(prefix or "", uri)
+    return found
+
+
+def _serialize(root, xml_bytes: bytes) -> bytes:
+    declared = _declared_namespaces(xml_bytes)
+    with _NS_LOCK:
+        saved = dict(ET._namespace_map)
+        try:
+            # Il namespace di default per primo: se lo stesso uri ha anche un
+            # prefisso vince il prefisso, che serve agli attributi.
+            for prefix in sorted(declared):
+                uri = declared[prefix]
+                if uri != _XML_NS:
+                    for old in [u for u, p in ET._namespace_map.items() if p == prefix]:
+                        del ET._namespace_map[old]
+                    ET._namespace_map[uri] = prefix
+            body = ET.tostring(root, encoding="unicode")
+        finally:
+            ET._namespace_map.clear()
+            ET._namespace_map.update(saved)
+    start = re.match(r"<[^\s/>]+", body).end()
+    end = re.match(r"<(?:[^>\"']|\"[^\"]*\"|'[^']*')*>", body).end()
+    present = set(re.findall(r"\sxmlns(?::([^\s=]+))?=", body[:end]))
+    missing = "".join(
+        f" xmlns{':' + prefix if prefix else ''}={quoteattr(uri)}"
+        for prefix, uri in declared.items()
+        if prefix not in present and prefix != "xml" and prefix)
+    standalone = re.match(rb"\s*<\?xml[^>]*standalone\s*=\s*[\"']yes", xml_bytes)
+    head = ('<?xml version="1.0" encoding="UTF-8"'
+            + (' standalone="yes"' if standalone else "") + "?>\n")
+    return (head + body[:start] + missing + body[start:]).encode("utf-8")
+
+
+def _process_part(xml_bytes: bytes, scrub, result: DocxResult) -> bytes:
     root = ET.fromstring(xml_bytes)
     for paragraph in root.iter(W + "p"):
         segments = _segments(paragraph)
@@ -174,12 +223,10 @@ def _process_part(xml_bytes: bytes, scrub, result: DocxResult) -> bytes:
                 node.set(W + "author", masked)
                 result.metadata_scrubbed += 1
 
-    return ET.tostring(root, encoding="UTF-8", xml_declaration=True)
+    return _serialize(root, xml_bytes)
 
 
 def _process_props(xml_bytes: bytes, tags: tuple, scrub, result: DocxResult) -> bytes:
-    import xml.etree.ElementTree as ET
-
     root = ET.fromstring(xml_bytes)
     for node in root.iter():
         local = node.tag.rsplit("}", 1)[-1]
@@ -188,7 +235,7 @@ def _process_props(xml_bytes: bytes, tags: tuple, scrub, result: DocxResult) -> 
             if masked != node.text:
                 node.text = masked
                 result.metadata_scrubbed += 1
-    return ET.tostring(root, encoding="UTF-8", xml_declaration=True)
+    return _serialize(root, xml_bytes)
 
 
 def count_pseudonyms(data: bytes) -> int:
@@ -200,8 +247,6 @@ def count_pseudonyms(data: bytes) -> int:
     risposta.
     """
     import re as _re
-    import xml.etree.ElementTree as ET
-
     # Solo le forme INCONFONDIBILI di pseudonimo. Le forme IP/MAC sono escluse
     # di proposito: un IP sintetico e' indistinguibile da un IP reale
     # ripristinato (10.0.0.1 e' sia una forma legacy sia un indirizzo vero),
@@ -211,7 +256,7 @@ def count_pseudonyms(data: bytes) -> int:
     # apparire come incompleto ogni ripristino di un documento con credenziali.
     unmistakable = _re.compile(
         r"(?<![A-Za-z0-9])(?:usr-[a-z2-7]{4,10}|host-[a-z2-7]{4,10}|id-[a-z2-7]{8,16}"
-        r"|(?:cf|iban|tel|person|addr|cloud)-[a-z2-7]{8,16}|DOM-[a-z2-7]{8})")
+        r"|(?:cf|iban|tel|person|addr|cloud|wallet)-[a-z2-7]{8,16}|DOM-[a-z2-7]{8})")
     total = 0
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
         _check_declared_sizes(zf)
