@@ -35,6 +35,7 @@ from pathlib import Path
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+import defang
 from vendor_kits import (
     bundled_data_dir,
     canonical_kit_id,
@@ -47,6 +48,7 @@ from dlp import (
     apply as apply_dlp,
     valid_vat as _valid_vat,
     apply_field as apply_dlp_field,
+    find_crypto_addresses,
     normalize_dlp_policy,
 )
 
@@ -562,7 +564,7 @@ PATTERNS = {
     # pseudonymized regardless of TLD, opaque identifiers in the path are
     # vaulted and query parameters are elided unless they carry a safe shape
     # (timestamps, small integers, booleans).
-    "url": r"(?P<url>\bhttps?://[^\s\"'<>\\^`{}|\[\]]+)",
+    "url": r"(?P<url>\bh(?:tt|xx)ps?://[^\s\"'<>\\^`{}|\[\]]+)",
     # v0.26.2: local part e dominio LIMITATI. Con "+" illimitato la scansione
     # e' quadratica: "user_user_user..." (nessun @) fa ritentare @ a ogni
     # posizione - 8000 caratteri = 11s, un file di un solo token blocca il
@@ -660,6 +662,29 @@ URL_SENSITIVE_KEYS = {
     "redirect", "redirect_to", "redirect_uri", "return", "returnurl", "back",
     "next", "target", "url", "continue",
 }
+
+
+# v0.28.0: davanti a un valore defangato le regole "chiave valore" si fermano
+# (user=10[.]1[.]2[.]3): fermandosi al primo segno ne maschererebbero solo un
+# pezzo. Il valore lo prende intero l'alternativa dedicata.
+_NOT_DEFANGED = r"(?![A-Za-z0-9._%+@$\-]{1,150}(?:" + defang.DOT + "|" + defang.AT + "))"
+
+
+def build_defang_regex(enabled: set[str]) -> re.Pattern:
+    """Come build_master_regex, con gli indicatori defangati per primi.
+
+    Si usa solo sui testi che contengono almeno un segno (defang.HINT_RX): gli
+    altri non pagano niente e si comportano come prima (v0.28.0).
+    """
+    parts = [f"(?P<defurl>{defang.URL})", f"(?P<defhost>{defang.HOST})",
+             f"(?P<defipv6>{defang.IPV6})"]
+    for key in ORDER:
+        if key in enabled:
+            pattern = PATTERNS[key]
+            for group in ("uval", "hval", "wval", "cnval", "wusr"):
+                pattern = pattern.replace(f"(?P<{group}>", f"{_NOT_DEFANGED}(?P<{group}>")
+            parts.append(pattern)
+    return re.compile("|".join(parts), re.IGNORECASE)
 
 
 def build_master_regex(enabled: set[str]) -> re.Pattern:
@@ -1044,6 +1069,9 @@ class Options:
     #                   irreversible (never vaulted).
     #   elide        -> [ELIDED] (previous behaviour).
     #   label        -> one fixed client_term_label for every client.
+    #   reversible   -> same CLIENT-xxxxxx token, but the name is stored
+    #                   (encrypted) in the vault, so restore brings it back.
+    #                   Opt-in (v0.28.0): the default never vaults it.
     client_term_mode: str = "pseudonymize"
     client_term_label: str = "[CLIENTE]"
 
@@ -1065,7 +1093,7 @@ class Options:
         if self.url_mode not in ("none", "internal", "all"):
             self.url_mode = "all"
         self.client_term_mode = (self.client_term_mode or "pseudonymize").strip().lower()
-        if self.client_term_mode not in ("pseudonymize", "elide", "label"):
+        if self.client_term_mode not in ("pseudonymize", "elide", "label", "reversible"):
             self.client_term_mode = "pseudonymize"
         parsed = []
         for net in (self.tenant_networks or ()):
@@ -1263,6 +1291,14 @@ def pseudo_vat(seed: bytes, original: str, opt: Options) -> str:
     return f"vat-{_tag(seed, 12)}"
 
 
+def pseudo_wallet(seed: bytes, original: str, opt: Options) -> str:
+    return f"wallet-{_tag(seed, 12)}"
+
+
+def pseudo_client(seed: bytes, original: str, opt: Options) -> str:
+    return f"CLIENT-{_tag(seed, 6)}"
+
+
 def pseudo_cloud(seed: bytes, original: str, opt: Options) -> str:
     return f"cloud-{_tag(seed, 12)}"
 
@@ -1298,6 +1334,8 @@ BUILDERS = {
     "address": pseudo_address,
     "vat": pseudo_vat,
     "cloud": pseudo_cloud,
+    "wallet": pseudo_wallet,
+    "client": pseudo_client,
     "secret": pseudo_secret,
     "windomain": pseudo_domain,
     "siddomain": pseudo_siddomain,
@@ -1328,6 +1366,7 @@ class Anonymizer:
         self.vault = vault
         self.opt = opt
         self.rx = build_master_regex(enabled)
+        self.defang_rx = build_defang_regex(enabled)
         self.client_rx, self.client_group_terms = build_client_terms_regex(opt.client_terms)
         self.host_rx = build_host_terms_regex(opt.host_terms)
         self.counts: Counter = Counter()
@@ -1703,8 +1742,53 @@ class Anonymizer:
         self.counts["url"] += 1
         return scheme + "://" + creds + masked_host + port + path + query + fragment + trail
 
+    def _defanged_host(self, token: str) -> str:
+        """10[.]1[.]2[.]3, srv01[.]corp[.]local, m.rossi[at]acme[.]com: stesse
+        regole della forma normale, stesso stile in uscita (v0.28.0)."""
+        plain = defang.refang(token)
+        out = self.rx.sub(self._sub, plain)
+        if out == plain and not getattr(self, "_url_ioc", False):
+            # Chi scrive i segni sta indicando un nome di rete: qui un TLD non
+            # in elenco (srv01[.]acme[.]prod) non e' un motivo per lasciarlo.
+            tld = plain.rsplit(".", 1)[-1].lower()
+            if re.fullmatch(r"(?:[A-Za-z0-9_\-]{1,63}\.)+[A-Za-z]{2,24}", plain) \
+                    and tld not in FILE_EXTS and plain.lower() not in RESERVED_HOSTS \
+                    and not self._own_pseudo(plain):
+                out = self._map("fqdn", plain)
+        if out == plain:
+            return token
+        self.counts["defanged"] += 1
+        return defang.restyle(token, out)
+
+    def _defanged_url(self, token: str) -> str:
+        parts = defang.split_url(token)
+        if parts is None:
+            return self.rx.sub(self._sub, token)
+        scheme, sep, authority, tail = parts
+        plain = f"{scheme}://{defang.refang(authority)}{tail}"
+        out = self._anonymize_url(plain)
+        if out == plain:
+            return token
+        self.counts["defanged"] += 1
+        rest = out[len(scheme) + 3:]
+        cut = re.search(r"[/?#]", rest)
+        new_auth, new_tail = (rest[:cut.start()], rest[cut.start():]) if cut else (rest, "")
+        creds, at, host = new_auth.rpartition("@")
+        old_host = defang._split_at(authority)[2]
+        return scheme + sep + creds + at + defang.restyle(old_host, host) + new_tail
+
+    def _mask_patterns(self, text: str) -> str:
+        rx = self.defang_rx if defang.HINT_RX.search(text) else self.rx
+        return rx.sub(self._sub, text)
+
     def _sub(self, m: re.Match) -> str:
         gd = m.groupdict()
+
+        if gd.get("defurl"):
+            return self._defanged_url(gd["defurl"])
+
+        if gd.get("defhost") or gd.get("defipv6"):
+            return self._defanged_host(m.group(0))
 
         if gd.get("url"):
             return self._anonymize_url(gd["url"])
@@ -1852,6 +1936,10 @@ class Anonymizer:
     def _sweep_emails(self, text: str) -> str:
         """Mask e-mail addresses and UPNs (user@COMPANY) inside a value kept in
         clear, so an identity column classified 'keep' does not leak them."""
+        if defang.HINT_RX.search(text):              # v0.28.0
+            text = defang.TOKEN_RX.sub(
+                lambda m: self._defanged_host(m.group(0))
+                if "@" in defang.refang(m.group(0)) else m.group(0), text)
         if "@" not in text:
             return text
         def _hit(m: re.Match) -> str:
@@ -1879,10 +1967,17 @@ class Anonymizer:
         return f"{self.map_user(local)}@{self._upn_domain(dom)}"
 
     def _client_token(self, term: str) -> str:
-        """Deterministic, tenant-keyed, IRREVERSIBLE generic token for a client
+        """Deterministic, tenant-keyed generic token for a client, IRREVERSIBLE
+        unless client_term_mode is 'reversible' (then the token is the same but
+        vaulted). By default: IRREVERSIBLE token for a client
         name. Same client -> same token within a tenant; different tenants get
         different tokens; never vaulted, so the real name cannot be recovered
         and the known-name list cannot be brute-forced without the tenant key."""
+        if self.opt.client_term_mode == "reversible":
+            name = term.strip()
+            return self.vault.get_or_create(
+                "client", name.lower(), name,
+                lambda seed: pseudo_client(seed, name, self.opt))
         seed = prf(self.vault.master, "client", term.strip().lower())
         return f"CLIENT-{_tag(seed, 6)}"
 
@@ -1892,7 +1987,8 @@ class Anonymizer:
         replaced with a generic pseudonym (CLIENT-xxxxxx) so the text stays
         readable and clients stay distinguishable but unidentifiable; modes
         'elide' ([ELIDED]) and 'label' (a single fixed label) are also
-        available. Always irreversible (the vault never stores the name)."""
+        available. Irreversible (the vault never stores the name) unless the
+        operator chose mode 'reversible'."""
         if not self.client_rx:
             return text
         mode = getattr(self.opt, "client_term_mode", "pseudonymize")
@@ -2110,7 +2206,7 @@ class Anonymizer:
         before_blocked = len(self.dlp_blocked)
         self._url_ioc = url_ioc
         try:
-            out = self.rx.sub(self._sub, text)
+            out = self._mask_patterns(text)
             out = self._mask_identity_kv(out)            # v0.25.1
             out = self._mask_bare_hostnames(out)
             out = self._mask_sharepoint_identities(out)  # v0.22.2
@@ -2142,13 +2238,29 @@ PSEUDO_RX = re.compile(
     r"|usr-[a-z2-7]{4,10}"                              # user
     r"|host-[a-z2-7]{4,10}"                             # short hostname
     r"|id-[a-z2-7]{8,16}"                              # opaque identifier
-    r"|(?:cf|iban|tel|person|addr|cloud|secret|vat)-[a-z2-7]{8,16}" # DLP/PII
+    r"|(?:cf|iban|tel|person|addr|cloud|secret|vat|wallet)-[a-z2-7]{8,16}" # DLP/PII
     r"|DOM(?:\d{2}|-[a-z2-7]{8})"                      # win domain (legacy + v0.3)
     r"|S-1-5-21-\d+-\d+-\d+-\d+"                        # SID
     r"|(?:198\.(?:18|19)\.\d{1,3}\.\d{1,3}|(?:10|100)\.\d{1,3}\.\d{1,3}\.\d{1,3})" # ipv4 new + legacy
     r"|fd00(?::[0-9a-f]{0,4}){1,6}::?1"                 # ipv6
     r"|02(?::[0-9a-f]{2}){5})"                          # mac
 )
+
+
+# v0.28.0: in ripristino le stesse forme, senza badare alle maiuscole, piu' il
+# token dei clienti (nel vault solo con client_term_mode=reversible).
+RESTORE_RX = re.compile(
+    PSEUDO_RX.pattern + r"|(?<![A-Za-z0-9])CLIENT-[a-z2-7]{6}(?![A-Za-z0-9])", re.IGNORECASE)
+
+
+def _canonical_pseudonym(token: str) -> str:
+    """Le maiuscole con cui emettiamo il token: tutto minuscolo tranne i
+    prefissi DOM, S-1-5-21 e CLIENT."""
+    low = token.lower()
+    for prefix in ("DOM", "S-1-", "CLIENT-"):
+        if low.startswith(prefix.lower()):
+            return prefix + low[len(prefix):]
+    return re.sub(r"@client-", "@CLIENT-", low)
 
 
 class Deanonymizer:
@@ -2159,10 +2271,34 @@ class Deanonymizer:
         self.misses = Counter()
 
     def _sub(self, m: re.Match) -> str:
+        """Il token com'e'; se non e' nel vault, le forme in cui un modello o una
+        persona lo riscrive: maiuscole (USR-...), punto di fine frase attaccato,
+        dominio troncato (v0.28.0). Un valore si restituisce solo se la forma
+        normalizzata e' davvero nel vault."""
         tok = m.group(0)
+        found = self._resolve(tok)
+        if found is not None:
+            self.hits["resolved"] += 1
+            return found
+        core = tok.rstrip(".-")
+        for form in dict.fromkeys((core, _canonical_pseudonym(core))):
+            found = self._resolve(form)
+            if found is not None:
+                self.hits["resolved"] += 1
+                return found + tok[len(core):]
+        stem = re.fullmatch(r"(host-[a-z2-7]{4,10})\.masked(?:\.[a-z]{0,5})?",
+                            _canonical_pseudonym(core))
+        if stem:
+            found = self._resolve(stem.group(1))
+            if found is not None:
+                self.hits["resolved"] += 1
+                return found + tok[len(core):]
+        self.misses[tok] += 1
+        return tok
+
+    def _resolve(self, tok: str) -> str | None:
         orig = self.vault.reverse(tok)
         if orig:
-            self.hits["resolved"] += 1
             return orig
         # truncated pseudonym: bare stem of a masked FQDN or e-mail
         if re.fullmatch(r"(?:host|usr)-[a-z2-7]{4,10}", tok):
@@ -2171,7 +2307,6 @@ class Deanonymizer:
                 "SELECT orig_enc FROM mappings WHERE pseudonym LIKE ? LIMIT 2",
                 (like,)).fetchall()
             if len(rows) == 1:
-                self.hits["resolved"] += 1
                 return decrypt(self.vault.master, rows[0][0])
 
         # split UPN (usr-xxxx@CLIENT-yyy / usr-xxxx@host-yyy): the user local
@@ -2182,7 +2317,6 @@ class Deanonymizer:
             local = self.vault.reverse(m_upn.group(1))
             if local:
                 dom = m_upn.group(2)
-                self.hits["resolved"] += 1
                 # host-* domains reverse; the irreversible CLIENT-* token stays.
                 return f"{local}@{self.vault.reverse(dom) or dom}"
 
@@ -2191,7 +2325,6 @@ class Deanonymizer:
         if m2:
             oprefix = self.vault.reverse(m2.group(1))
             if oprefix:
-                self.hits["resolved"] += 1
                 return f"{oprefix}-{m2.group(2)}"
         # subnet mode: pseudo-IP was assembled from two mappings
         if re.fullmatch(r"(?:198\.(?:18|19)\.\d{1,3}\.\d{1,3}|(?:10|100)\.\d{1,3}\.\d{1,3}\.\d{1,3})", tok):
@@ -2203,13 +2336,25 @@ class Deanonymizer:
                     if self.vault.ipv4_net_is_legacy(net) else None)
             ohost = self.vault.reverse(host) if onet else None
             if onet and ohost:
-                self.hits["resolved"] += 1
                 return f"{onet}.{ohost}"
-        self.misses[tok] += 1
-        return tok
+        return None
 
     def process(self, text: str) -> str:
-        return PSEUDO_RX.sub(self._sub, text)
+        if not defang.HINT_RX.search(text):
+            return RESTORE_RX.sub(self._sub, text)
+        # v0.28.0: anche gli pseudonimi scritti con i segni. I pezzi si trattano
+        # una volta sola: un valore gia' ripristinato non si rilegge.
+        out, last = [], 0
+        for m in defang.TOKEN_RX.finditer(text):
+            plain = defang.refang(m.group(0))
+            restored = RESTORE_RX.sub(self._sub, plain)
+            if restored == plain:
+                continue
+            out.append(RESTORE_RX.sub(self._sub, text[last:m.start()]))
+            out.append(defang.restyle(m.group(0), restored))
+            last = m.end()
+        out.append(RESTORE_RX.sub(self._sub, text[last:]))
+        return "".join(out)
 
 
 # ------------------------------------------------- field catalog / inference
@@ -3239,7 +3384,7 @@ def scan_sensitive_residuals(text: str, dlp_policy: dict[str, str] | None = None
     residual_category = {
         "secret": "credentials", "jwt": "credentials", "uuid": "cloud_id",
         "iban": "iban", "codice_fiscale": "tax_id", "phone": "phone",
-        "vat": "vat_id", "address": "address",
+        "vat": "vat_id", "address": "address", "wallet": "crypto_address",
     }
 
     def add(kind: str, start: int, end: int, value: str, priority: int = 50):
@@ -3292,6 +3437,8 @@ def scan_sensitive_residuals(text: str, dlp_policy: dict[str, str] | None = None
     for m in VAT_EU_RX.finditer(text):
         if _valid_vat(m.group(0)):
             add("vat", m.start(), m.end(), m.group(0), 90)
+    for start, end, value in find_crypto_addresses(text):
+        add("wallet", start, end, value, 98)
     for m in ADDRESS_LABELED_RX.finditer(text):
         add("address", m.start("value"), m.end("value"), m.group("value"), 84)
     for m in ADDRESS_IT_RX.finditer(text):
@@ -3314,6 +3461,19 @@ def scan_sensitive_residuals(text: str, dlp_policy: dict[str, str] | None = None
         if allow_url_hosts and text[max(0, m.start() - 2):m.start()].endswith(("/", "@")):
             continue
         add("fqdn", m.start(), m.end(), tok, 60)
+
+    # v0.28.0: un nome o un'e-mail defangati sono sensibili come in chiaro.
+    if defang.HINT_RX.search(text):
+        for m in defang.TOKEN_RX.finditer(text):
+            plain = defang.refang(m.group(0))
+            if plain == m.group(0) or ".masked" in plain or PSEUDO_RX.fullmatch(plain):
+                continue
+            tld = plain.rsplit(".", 1)[-1].lower()
+            if "@" in plain:
+                add("email", m.start(), m.end(), m.group(0), 91)
+            elif tld in TLDS and tld not in FILE_EXTS and not allow_url_hosts \
+                    and plain.lower() not in RESERVED_HOSTS:
+                add("fqdn", m.start(), m.end(), m.group(0), 61)
 
     # Keep the highest-priority/longest non-overlapping finding for each span.
     candidates.sort(key=lambda x: (x[0], -x[2], -(x[1] - x[0])))
@@ -3345,7 +3505,7 @@ NO_ELISION_DLP_POLICY = {
 # dal vault: vedi NON_VAULTED_RESIDUAL_KINDS.
 RESIDUAL_KIND_TO_MAP = {
     "iban": "iban", "codice_fiscale": "taxid", "phone": "phone", "uuid": "cloud",
-    "vat": "vat", "address": "address",
+    "vat": "vat", "address": "address", "wallet": "wallet",
 }
 # Segreti: token deterministico ma MAI scritto nel vault.
 NON_VAULTED_RESIDUAL_KINDS = frozenset({"secret", "jwt"})
@@ -3406,7 +3566,7 @@ def redact_residuals(text: str, dlp_policy: dict[str, str] | None = None,
     residual_category = {
         "secret": "credentials", "jwt": "credentials", "uuid": "cloud_id",
         "iban": "iban", "codice_fiscale": "tax_id", "phone": "phone",
-        "vat": "vat_id", "address": "address",
+        "vat": "vat_id", "address": "address", "wallet": "crypto_address",
     }
     redactable = [
         finding for finding in findings
