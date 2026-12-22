@@ -27,6 +27,7 @@ Ogni categoria può usare una delle seguenti azioni:
 | `person_name` | `pseudonymize` | nome/cognome in campo o testo esplicitamente etichettato |
 | `address` | `pseudonymize` | indirizzo in campo o testo esplicitamente etichettato |
 | `cloud_id` | `pseudonymize` | UUID/GUID, Azure Resource ID, AWS ARN/account ID e identificativi cloud etichettati |
+| `crypto_address` | `pseudonymize` | indirizzi Ethereum e reti EVM, Bitcoin e derivati, Tron, XRP, Stellar, Hedera; `keep` se il wallet è un indizio |
 | `sensitive_url` | `redact` | valori di token, key, password, code e sessione nella query string |
 
 Per evitare falsi positivi, nomi, telefoni e indirizzi non vengono estratti da qualunque frase naturale: è richiesto un campo o una label riconoscibile, ad esempio `full_name`, `telefono`, `address` o `indirizzo`.
@@ -42,6 +43,7 @@ tel-xxxxxxxxxxxx
 person-xxxxxxxxxxxx
 addr-xxxxxxxxxxxx
 cloud-xxxxxxxxxxxx
+wallet-xxxxxxxxxxxx
 secret-xxxxxxxxxxxx   # solo se l'operatore forza pseudonymize sui segreti
 ```
 
@@ -82,7 +84,7 @@ Le categorie omesse assumono il valore predefinito.
 Override singoli:
 
 ```powershell
-python logmask.py --key data/master.key --vault data/vault.db anonymize `
+python logmask.py --key keys/master.key --vault data/vault.db anonymize `
   --tenant acme --format auto --safe `
   --dlp iban=block --dlp person_name=pseudonymize `
   input.json -o output.json
@@ -105,7 +107,7 @@ File JSON:
 ```
 
 ```powershell
-python logmask.py --key data/master.key --vault data/vault.db anonymize `
+python logmask.py --key keys/master.key --vault data/vault.db anonymize `
   --tenant acme --safe --dlp-policy .\dlp-policy.json `
   input.log -o output.log
 ```
