@@ -146,7 +146,9 @@ http://127.0.0.1:8090
 Il servizio risponde solo su questo PC. Per aprirlo alla rete locale mettilo
 dietro un reverse proxy HTTPS e imposta `LOGMASK_BIND=0.0.0.0` nel file `.env`:
 il cookie di sessione viaggia solo in HTTPS (o su localhost). Se accetti l'HTTP
-in chiaro su una rete fidata serve anche `LOGMASK_COOKIE_SECURE=false`.
+in chiaro su una rete fidata serve anche `LOGMASK_COOKIE_SECURE=false`. Vale
+anche per un browser che non accetta cookie `Secure` su `http://127.0.0.1`: il
+sintomo e' il login che riporta alla pagina di accesso.
 
 Il container non gira come root (uid 1000) e ha il filesystem in sola lettura,
 tranne `data/` e `keys/`. Su Linux le due cartelle devono essere di quell'utente:

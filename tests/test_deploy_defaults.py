@@ -32,6 +32,14 @@ class ComposeTests(unittest.TestCase):
                 self.assertIn("cap_drop: [ALL]", text)
                 self.assertIn("no-new-privileges:true", text)
 
+    def test_image_tag_is_never_older_than_the_key_guard(self):
+        """Un'immagine prima della 0.28 creerebbe una chiave nuova in ./keys."""
+        tags = [re.search(r"(?m)^    image: logmask:(\d+)\.(\d+)\.\d+$",
+                          (REPO / name).read_text(encoding="utf-8")).groups()
+                for name in ("docker-compose.yml", "docker-compose.offline.yml")]
+        self.assertEqual(tags[0], tags[1])
+        self.assertGreaterEqual(tuple(map(int, tags[0])), (0, 28))
+
     def test_image_is_not_root_and_ships_every_module(self):
         text = (REPO / "Dockerfile").read_text(encoding="utf-8")
         self.assertRegex(text, r"(?m)^USER 1000")

@@ -321,12 +321,13 @@ SENSITIVE_URL_PARAM_RX = re.compile(
 # EVM senza maiuscole miste e Hedera non ne hanno uno: contano forma e confini.
 # Solana resta fuori: 32 byte in base58 senza controllo, indistinguibili da un
 # identificativo qualsiasi. Gli hash di transazione (0x + 64) non sono indirizzi.
-EVM_ADDRESS_RX = re.compile(r"(?<![A-Za-z0-9])0x[0-9a-fA-F]{40}(?![A-Za-z0-9])")
+EVM_ADDRESS_RX = re.compile(r"(?<![A-Za-z0-9])0[xX][0-9a-fA-F]{40}(?![A-Za-z0-9])")
 BASE58_RX = re.compile(r"(?<![A-Za-z0-9])[1-9A-HJ-NP-Za-km-z]{25,35}(?![A-Za-z0-9])")
 BECH32_RX = re.compile(
     r"(?<![A-Za-z0-9])(?:bc|tb|ltc)1[ac-hj-np-z02-9]{11,87}(?![A-Za-z0-9])", re.IGNORECASE)
 STELLAR_RX = re.compile(r"(?<![A-Za-z0-9])G[A-Z2-7]{55}(?![A-Za-z0-9])")
-HEDERA_RX = re.compile(r"(?<![\w.\-])0\.0\.[1-9]\d{3,9}(?![\w]|\.\d)")
+HEDERA_RX = re.compile(r"(?<![\w.\-])0\.0\.[1-9]\d{3,9}(?P<check>-[a-z]{5})?(?![\w%]|\.\d)")
+_HEDERA_CONTEXT_RX = re.compile(r"hedera|hbar|hashgraph|hashscan|wallet|account|conto", re.IGNORECASE)
 _B58_BTC = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 _B58_XRP = "rpshnaf39wBUDNEGHJKLM4PQRST7VWXYZ2bcdeCg65jkm8oFqi1tuvAxyz"
 _BECH32 = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
@@ -374,6 +375,12 @@ def _stellar_ok(value: str) -> bool:
     return raw[0] == 6 << 3 and crc.to_bytes(2, "little") == raw[33:]
 
 
+def _hedera_ok(m: re.Match) -> bool:
+    """0.0.1234 e' anche un numero di versione: serve il suffisso di controllo
+    (0.0.1234-abcde) o una parola che parli di conti poco prima."""
+    return bool(m["check"] or _HEDERA_CONTEXT_RX.search(m.string[max(0, m.start() - 40):m.start()]))
+
+
 def find_crypto_addresses(text: str) -> list[tuple[int, int, str]]:
     checks = (
         (EVM_ADDRESS_RX, None),
@@ -385,7 +392,7 @@ def find_crypto_addresses(text: str) -> list[tuple[int, int, str]]:
     )
     return [(m.start(), m.end(), m.group(0))
             for rx, check in checks for m in rx.finditer(text)
-            if check is None or check(m.group(0))]
+            if (_hedera_ok(m) if rx is HEDERA_RX else check is None or check(m.group(0)))]
 
 
 def _iban_candidates(value: str):
@@ -545,7 +552,7 @@ def category_for_field(field_name: str, value: str) -> str | None:
     # v0.28.0: "wallet_address" finisce in _address, ma il valore e' un wallet:
     # deve avere lo stesso token che prende nel testo libero.
     bare = value.strip().strip('"\'')
-    if any(found == bare for _s, _e, found in find_crypto_addresses(bare)):
+    if any(found == bare for _s, _e, found in find_crypto_addresses(f"{field_name}: {bare}")):
         return "crypto_address"
     normalized = re.sub(r"\[\d+\]", "[]", field_name.strip()).replace("-", "_")
     for pattern, category in FIELD_CATEGORY_RX:

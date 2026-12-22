@@ -53,6 +53,15 @@ class RewrittenTests(Base):
             with self.subTest(text=text):
                 self.assertEqual(self.restore(text), text)
 
+    def test_truncated_domain_gives_the_whole_name_back(self):
+        token = self.anon().process("web01.corp.local")
+        self.assertEqual(self.restore(token.removesuffix(".local")), "web01.corp.local")
+
+    def test_ordinary_words_are_not_counted_as_missing(self):
+        restorer = Deanonymizer(self.vault, Options())
+        restorer.process("client-server, ID-GENERATION, CLIENT-abcdef")
+        self.assertEqual(sum(restorer.misses.values()), 0)
+
     def test_other_tenant_token_is_not_restored(self):
         other = Vault(Path(self.tmp.name) / "o.db", b"O" * 32)
         self.assertNotIn("10.1.2.3", Deanonymizer(other, Options()).process(self.masked.upper()))

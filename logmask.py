@@ -564,7 +564,9 @@ PATTERNS = {
     # pseudonymized regardless of TLD, opaque identifiers in the path are
     # vaulted and query parameters are elided unless they carry a safe shape
     # (timestamps, small integers, booleans).
-    "url": r"(?P<url>\bh(?:tt|xx)ps?://[^\s\"'<>\\^`{}|\[\]]+)",
+    "url": (r"(?P<url>\bh(?:tt|xx)ps?://"
+            # v0.28.0: "url1,url2" sono due URL, non un percorso solo
+            r"(?:(?![,;]h(?:tt|xx)ps?://)[^\s\"'<>\\^`{}|\[\]])+)"),
     # v0.26.2: local part e dominio LIMITATI. Con "+" illimitato la scansione
     # e' quadratica: "user_user_user..." (nessun @) fa ritentare @ a ogni
     # posizione - 8000 caratteri = 11s, un file di un solo token blocca il
@@ -596,7 +598,11 @@ PATTERNS = {
     "userkv": (
         r"(?P<userkv>\b(?P<ukey>user|username|usr|account|user_name|"
         r"src_user|dst_user|samaccountname|account_name|login|uid)"
-        r"(?P<usep>\s*[=:]\s*\"?)(?P<uval>[A-Za-z0-9._\-$]{2,32}))"
+        r"(?P<usep>\s*[=:]\s*\"?)"
+        # v0.28.0: "user=CORP\\mrossi" si fermava alla barra e mrossi restava in
+        # chiaro. (?!S-1-) come in winuser.
+        r"(?:(?P<udom>[A-Za-z][A-Za-z0-9\-]{1,20})(?P<uslash>\\{1,2})(?!S-1-\d))?"
+        r"(?P<uval>[A-Za-z0-9._\-$]{2,32}))"
     ),
     # "workstation WKS-0421", "server srv01", "host: DB-03" in free text.
     # Value must carry a digit or hyphen: real machine names almost always
@@ -667,7 +673,10 @@ URL_SENSITIVE_KEYS = {
 # v0.28.0: davanti a un valore defangato le regole "chiave valore" si fermano
 # (user=10[.]1[.]2[.]3): fermandosi al primo segno ne maschererebbero solo un
 # pezzo. Il valore lo prende intero l'alternativa dedicata.
-_NOT_DEFANGED = r"(?![A-Za-z0-9._%+@$\-]{1,150}(?:" + defang.DOT + "|" + defang.AT + "))"
+_NOT_DEFANGED = (r"(?![A-Za-z0-9._%+@$\\\-]{1,150}(?:" + defang.DOT + "|" + defang.AT + ")"
+                 r"|[0-9A-Fa-f:]{0,40}\[:\])")
+_KEY_BEFORE_RX = re.compile(
+    r"(?P<key>[A-Za-z][\w.\- ]{0,40}?)\"?\s*(?:[=:]\s*|(?<=host|rver|tion|uter|hine|vice)\s+)$")
 
 
 def build_defang_regex(enabled: set[str]) -> re.Pattern:
@@ -681,8 +690,8 @@ def build_defang_regex(enabled: set[str]) -> re.Pattern:
     for key in ORDER:
         if key in enabled:
             pattern = PATTERNS[key]
-            for group in ("uval", "hval", "wval", "cnval", "wusr"):
-                pattern = pattern.replace(f"(?P<{group}>", f"{_NOT_DEFANGED}(?P<{group}>")
+            for group in ("(?:(?P<udom>", "(?P<hval>", "(?P<wval>", "(?P<wusr>"):
+                pattern = pattern.replace(group, _NOT_DEFANGED + group)
             parts.append(pattern)
     return re.compile("|".join(parts), re.IGNORECASE)
 
@@ -1742,11 +1751,57 @@ class Anonymizer:
         self.counts["url"] += 1
         return scheme + "://" + creds + masked_host + port + path + query + fragment + trail
 
-    def _defanged_host(self, token: str) -> str:
+    def _sub_in_context(self, before: str, plain: str) -> str:
+        """plain mascherato come se stesse scritto dopo before: "user=" e
+        "Account Name:" decidono il tipo di pseudonimo. before non cambia."""
+        dom, slash, user = plain.partition("\\")
+        if slash and dom.lower() not in NOT_DOMAINS:
+            return f"{self.map_windomain(dom)}\\{self.map_user(user)}"
+        if UPN_RX.fullmatch(plain):
+            return self._map_upn(plain)
+        if "+" in plain and re.fullmatch(PATTERNS["email"], plain, re.IGNORECASE):
+            return self._map("email", plain)      # user=nome+tag@...: la chiave prenderebbe solo "nome"
+        n = len(before)
+        text, out, pos = before + plain, [], n
+        for m in self.rx.finditer(text):
+            if m.end() <= n:
+                continue
+            new, start = self._sub(m), m.start()
+            if start < n:
+                lead = text[start:n]
+                if not new.lower().startswith(lead.lower()):   # cn= diventa CN=
+                    return self.rx.sub(self._sub, plain)
+                new, start = new[len(lead):], n
+            out.append(text[pos:start] + new)
+            pos = m.end()
+        value = "".join(out) + text[pos:]
+        key = _KEY_BEFORE_RX.search(before)
+        if key and value != plain:
+            # host=web01-10.1.2.3: se e' cambiata solo la coda, il pezzo davanti
+            # resterebbe in chiaro. Il valore e' uno solo: si maschera intero.
+            head = re.match(r"[A-Za-z][A-Za-z0-9_.+\-]+[\-_@]", plain)
+            if head and value.startswith(head.group(0)):
+                value = (self.map_user(plain) if re.search(r"user|account|login|uid|upn", key["key"], re.I)
+                         else self._map("fqdn", plain))
+        if value != plain:
+            # srv_01.acme.com: il trattino basso resta fuori dalla regola fqdn.
+            head = re.match(r"[A-Za-z0-9\-]*_[A-Za-z0-9_\-]*\.", plain)
+            if head and value.startswith(head.group(0)):
+                value = self._map("fqdn", plain)
+        for rx, kind, counter in _IDENTITY_KV_RULES:
+            for m in rx.finditer(before + value):
+                if m.start("value") == n and m.end("value") == n + len(value):
+                    value = self._identity_kv_hit(m, kind, counter)[n - m.start():]
+                    break
+        return value
+
+    def _defanged_host(self, token: str, before: str = "") -> str:
         """10[.]1[.]2[.]3, srv01[.]corp[.]local, m.rossi[at]acme[.]com: stesse
         regole della forma normale, stesso stile in uscita (v0.28.0)."""
         plain = defang.refang(token)
-        out = self.rx.sub(self._sub, plain)
+        if self._own_pseudo(plain):
+            return token
+        out = self._sub_in_context(before, plain)
         if out == plain and not getattr(self, "_url_ioc", False):
             # Chi scrive i segni sta indicando un nome di rete: qui un TLD non
             # in elenco (srv01[.]acme[.]prod) non e' un motivo per lasciarlo.
@@ -1787,7 +1842,12 @@ class Anonymizer:
         if gd.get("defurl"):
             return self._defanged_url(gd["defurl"])
 
-        if gd.get("defhost") or gd.get("defipv6"):
+        if gd.get("defhost"):
+            before = m.string[max(0, m.start() - 60):m.start()]
+            before = re.split(r"[\r\n,;|<>(){}]", before)[-1]
+            return self._defanged_host(m.group(0), re.sub(r"[\"']$", "", before))
+
+        if gd.get("defipv6"):
             return self._defanged_host(m.group(0))
 
         if gd.get("url"):
@@ -1845,7 +1905,11 @@ class Anonymizer:
             return f"{self.map_windomain(gd['wdom'])}\\{self.map_user(gd['wusr'])}"
 
         if gd.get("userkv"):
-            return gd["ukey"] + gd["usep"] + self.map_user(gd["uval"])
+            dom = ""
+            if gd.get("udom"):
+                dom = (gd["udom"] if gd["udom"].lower() in NOT_DOMAINS
+                       else self.map_windomain(gd["udom"])) + gd["uslash"]
+            return gd["ukey"] + gd["usep"] + dom + self.map_user(gd["uval"])
 
         if gd.get("hostkv"):
             val = gd["hval"]
@@ -1860,7 +1924,7 @@ class Anonymizer:
             if val.strip().lower() in WELL_KNOWN_CN:
                 self.skipped["cn"] += 1
                 return gd["cn"]
-            return "CN=" + self.map_user(val)
+            return "CN=" + self.map_user(defang.refang(val))
 
         if gd.get("fqdn"):
             v = gd["fqdn"]
@@ -2152,23 +2216,23 @@ class Anonymizer:
         una cella, dove l'identita' e' esplicita ma priva della sintassi che il
         motore riconosce altrove.
         """
-        for rx, kind, counter in ((IDENTITY_KV_USER_RX, "user", "kv_user"),
-                                  (IDENTITY_KV_DOMAIN_RX, "windomain", "kv_domain"),
-                                  (IDENTITY_KV_HOST_RX, "fqdn", "kv_host")):
-            def _hit(match: "re.Match", kind=kind, counter=counter, rx=rx) -> str:
-                raw = match.group("value")
-                quote = raw[0] if raw[:1] in ("\"", "'") else ""
-                token = raw.strip("\"'")
-                if not _identity_kv_value_ok(token):
-                    return match.group(0)
-                if rx is IDENTITY_PROSE_RX and token.lower() in IDENTITY_PROSE_STOPWORDS:
-                    return match.group(0)
-                self.counts[counter] += 1
-                masked = self._map(kind, token)
-                return match.group(0)[:match.start("value") - match.start()] + \
-                    quote + masked + quote
-            text = rx.sub(_hit, text)
+        for rx, kind, counter in _IDENTITY_KV_RULES:
+            text = rx.sub(lambda m, k=kind, c=counter: self._identity_kv_hit(m, k, c), text)
         return text
+
+    def _identity_kv_hit(self, match: "re.Match", kind: str, counter: str) -> str:
+        raw = match.group("value")
+        quote = raw[0] if raw[:1] in ("\"", "'") else ""
+        token = raw.strip("\"'")
+        if not _identity_kv_value_ok(token) or _defanged_at_value(match):
+            return match.group(0)
+        own = PSEUDO_RX.match(token)
+        if own and re.match(r"[|>)\]}/\\:]", token[own.end():]) and self._own_pseudo(own.group(0)):
+            return match.group(0)      # username=usr-xxxx) : gia' mascherato
+        self.counts[counter] += 1
+        masked = self._map(kind, token)
+        return match.group(0)[:match.start("value") - match.start()] + \
+            quote + masked + quote
 
     def _mask_identity_prose(self, text: str) -> str:
         """"User mrossi logged on": l'identita' segue la parola user/account.
@@ -2182,7 +2246,7 @@ class Anonymizer:
             raw = match.group("value")
             quote = raw[0] if raw[:1] in ("\"", "'") else ""
             token = raw.strip("\"'")
-            if not _identity_kv_value_ok(token):
+            if not _identity_kv_value_ok(token) or _defanged_at_value(match):
                 return match.group(0)
             if token.lower() in IDENTITY_PROSE_STOPWORDS:
                 return match.group(0)
@@ -2289,11 +2353,15 @@ class Deanonymizer:
         stem = re.fullmatch(r"(host-[a-z2-7]{4,10})\.masked(?:\.[a-z]{0,5})?",
                             _canonical_pseudonym(core))
         if stem:
-            found = self._resolve(stem.group(1))
+            found = (self._resolve(stem.group(1) + ".masked.local")
+                     or self._resolve(stem.group(1)))
             if found is not None:
                 self.hits["resolved"] += 1
                 return found + tok[len(core):]
-        self.misses[tok] += 1
+        # Le forme in piu' di RESTORE_RX prendono anche parole comuni
+        # (client-server): non trovarle nel vault non e' una mancanza.
+        if PSEUDO_RX.fullmatch(tok):
+            self.misses[tok] += 1
         return tok
 
     def _resolve(self, tok: str) -> str | None:
@@ -3242,6 +3310,19 @@ def _identity_kv_value_ok(value: str) -> bool:
     return not PSEUDO_RX.fullmatch(token)
 
 
+_IDENTITY_KV_RULES = ((IDENTITY_KV_USER_RX, "user", "kv_user"),
+                      (IDENTITY_KV_DOMAIN_RX, "windomain", "kv_domain"),
+                      (IDENTITY_KV_HOST_RX, "fqdn", "kv_host"))
+
+
+def _defanged_at_value(match: "re.Match") -> bool:
+    """Il valore e' un indicatore defangato: ci ha gia' pensato
+    _defanged_host, con lo stesso contesto. Qui se ne vedrebbe solo il pezzo
+    prima della parentesi, e si maschererebbe uno pseudonimo (v0.28.0)."""
+    start = match.start("value") + (match.group("value")[:1] in ("\"", "'"))
+    return bool(defang.TOKEN_RX.match(match.string, start))
+
+
 SECRET_KV_RX = re.compile(
     r"(?i)\b(?P<key>password|passwd|pwd|secret|api[_-]?key|access[_-]?token|"
     r"refresh[_-]?token|authorization|cookie|session(?:id|_id)?)\b"
@@ -3663,6 +3744,10 @@ class CsvAnonymizer:
         v = value.strip()
         if self._placeholder(v):
             return value, True
+        if defang.HINT_RX.search(v) and defang.TOKEN_RX.fullmatch(v):   # v0.28.0
+            plain = defang.refang(v)
+            out, handled = self._mask_scalar(kind, plain)
+            return (value if out == plain else defang.restyle(v, out)), handled
         if kind == "endpoint":
             if valid_ipv4(v):
                 kind = "ipv4"

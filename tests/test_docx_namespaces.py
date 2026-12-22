@@ -84,6 +84,12 @@ class NamespaceTests(unittest.TestCase):
         xml = part(docx_anon.anonymize_docx(build(doc), lambda s: s).data)
         self.assertEqual(ET.canonicalize(xml), ET.canonicalize(doc))
 
+    def test_elements_without_namespace_stay_so(self):
+        doc = DOCUMENT.replace("</w:body>", '<x xmlns="urn:a"><y xmlns="">z</y></x></w:body>')
+        xml = part(docx_anon.anonymize_docx(build(doc), lambda s: s).data)
+        self.assertEqual([e.tag for e in ET.fromstring(xml).iter()],
+                         [e.tag for e in ET.fromstring(doc).iter()])
+
     def test_restore_keeps_them_too(self):
         masked = docx_anon.anonymize_docx(build(), self.scrub).data
         restore = Deanonymizer(self.vault, Options()).process

@@ -43,6 +43,19 @@ class DefangedMaskingTests(Base):
         ("user=mario.rossi@acme-corp[.]com", "acme-corp"),
         ("hxxps://srv01[.]acme-corp[.]com:8443/login", "acme-corp"),
         ("hxxp://10[.]1[.]2[.]3/a", "10[.]1"),
+        ("Account Name: mario.rossi[@]acme-corp[.]com", "mario.rossi"),
+        ("Workstation Name: WKS-0042[.]acme-corp[.]local", "WKS-0042"),
+        ("hostname=srv01[.]acme-corp[.]com", "acme-corp"),
+        ('"hostname":"srv01[.]acme-corp[.]com"', "acme-corp"),
+        ("domain=acme-corp[.]local", "acme-corp"),
+        ("user=mrossi@10[.]1[.]2[.]3", "mrossi"),
+        ("host web01-10[.]1[.]2[.]3", "web01"),
+        ("username=mrossi(at)CORP", "CORP"),
+        ("host=mrossi+tag@acme-corp[.]com", "mrossi"),
+        ("hostname=mrossi@acme-corp[.]com", "mrossi"),
+        ("src:fd12[:]3456[:]789a[:]1[:]0[:]0[:]0[:]5", "3456"),
+        ("host=srv_01[.]acme-corp[.]com", "srv_01"),
+        ("user=fd12[:]3456[:]789a[:]1[:]0[:]0[:]0[:]5", "3456"),
         ("fd12[:]3456[:]789a[:]1[:]0[:]0[:]0[:]5", "3456"),
     )
 
@@ -63,6 +76,45 @@ class DefangedMaskingTests(Base):
             with self.subTest(plain=plain):
                 out = anon.process(plain.replace(".", "[.]"))
                 self.assertEqual(defang.refang(out), anon.process(plain))
+
+    def test_same_pseudonym_as_the_plain_form_after_a_key(self):
+        anon = self.anon()
+        for plain in ("user=mario.rossi", "user=m.rossi@acme-corp.com", "hostname=srv01.acme-corp.com",
+                      "Account Name: m.rossi@acme-corp.com", "CN=srv01.corp.local,OU=x",
+                      "CORP\\mario.rossi", "user=mrossi@10.1.2.3"):
+            with self.subTest(plain=plain):
+                self.assertEqual(defang.refang(anon.process(plain.replace(".", "[.]"))), anon.process(plain))
+
+    def test_user_glued_to_an_address_is_masked_whole(self):
+        out = self.anon().process("user=mrossi-10[.]1[.]2[.]3 host=web01-10[.]1[.]2[.]3")
+        self.assertRegex(out, r"^user=usr-[a-z2-7]{8} host=host-[a-z2-7]{8}\[\.\]masked\[\.\]local$")
+
+    def test_already_masked_value_is_not_masked_again(self):
+        for text in ("username=mrossi)", "username=mrossi|", "username=mrossi[@]acme-corp[.]com)"):
+            with self.subTest(text=text):
+                self.assertEqual(self.restore(self.anon().process(text)), text)
+
+    def test_domain_user_after_a_key(self):
+        """user=CORP\\mrossi: il nome utente restava in chiaro anche in Safe mode."""
+        for text in ("user=CORP\\mrossi login", "user: CORP\\mrossi", 'user="CORP\\\\mrossi"',
+                     "username=CORP\\mrossi", "user=CORP\\mrossi@acme-corp[.]com"):
+            with self.subTest(text=text):
+                out = self.anon().process(text)
+                self.assertNotIn("mrossi", out)
+                self.assertNotIn("CORP", out)
+                self.assertRegex(out, r"DOM-[a-z2-7]{8}\\{1,2}usr-[a-z2-7]{8}")
+                self.assertEqual(self.anon().process(out), out)
+        self.assertEqual(self.restore(self.anon().process("user=CORP\\mrossi x")), "user=CORP\\mrossi x")
+
+    def test_comma_separated_ioc_list(self):
+        text = ("IOC: hxxp://evil-domain[.]com/a.php,hxxps://portal[.]acme-corp[.]com/login;"
+                "hxxp://10[.]1[.]2[.]3/x,10[.]9[.]8[.]7")
+        out = self.anon().process(text)
+        for secret in ("evil-domain", "acme-corp", "10[.]1", "10[.]9"):
+            self.assertNotIn(secret, out)
+        self.assertEqual(self.restore(out), text)
+        plain = self.anon().process("https://a.acme-corp.com/x,https://b.acme-corp.com/y")
+        self.assertNotIn("acme-corp", plain)
 
     def test_policies_follow_the_plain_form(self):
         out = self.anon(ip_mode="internal").process("10[.]1[.]2[.]3 8[.]8[.]8[.]8")
@@ -112,7 +164,9 @@ class DefangedMaskingTests(Base):
                 run = subprocess.run([*base, "anonymize", "--tenant", "t-001", str(src), "-o", str(dst), "--safe"],
                                      capture_output=True, text=True, encoding="utf-8")
                 self.assertEqual(run.returncode, 0, run.stderr)
-                self.assertNotIn("10[.]1[.]2[.]3", dst.read_text(encoding="utf-8"))
+                out = dst.read_text(encoding="utf-8")
+                self.assertNotIn("10[.]1[.]2[.]3", out)
+                self.assertRegex(out, r"198\[\.\]18\[\.\]\d+\[\.\]\d+")   # non eliso
 
 
 if __name__ == "__main__":

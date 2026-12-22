@@ -1,6 +1,9 @@
 services:
   logmask:
     build: .
+    # Il tag cambia con la release: un'immagine locale piu' vecchia non sa della
+    # chiave in ./keys e ne creerebbe una nuova. Senza questo tag si ricostruisce.
+    image: logmask:0.28.0
     container_name: logmask
     ports:
       # Solo questo PC. Per la rete locale: LOGMASK_BIND=0.0.0.0, dietro un

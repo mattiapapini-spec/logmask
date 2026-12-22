@@ -10,15 +10,24 @@
   `utente[@]dominio[.]com`, `hxxps://...`, anche con `(.)` e `[dot]`, restavano
   in chiaro perfino in Safe mode. Ora prendono lo stesso pseudonimo della forma
   normale, con i segni negli stessi punti, e seguono le stesse policy IP e URL.
+- Gli elenchi `url1,url2` separati da virgola o punto e virgola erano letti come
+  un URL solo, e dal secondo in poi gli host restavano in chiaro.
+- **`user=CORP\mrossi`**: si mascherava solo il dominio e il nome utente restava
+  in chiaro, anche in Safe mode. Ora diventa `user=DOM-…\usr-…`.
+- `username=mrossi)` veniva mascherato due volte e il ripristino restituiva uno
+  pseudonimo.
 - **Nuova categoria DLP `crypto_address`** (token `wallet-…`, reversibile):
   Ethereum e reti EVM, Bitcoin e derivati, Tron, XRP, Stellar, Hedera. Dove il
   formato ha un codice di controllo viene verificato. `keep` lascia leggibile
-  un wallet che e' un indizio. Fuori: Solana e hash di transazione.
+  un wallet che e' un indizio. Un ID Hedera senza suffisso di controllo si
+  riconosce solo vicino a parole come hedera, wallet o account: `0.0.1234` e'
+  anche un numero di versione. Fuori: Solana e hash di transazione.
 - **.docx**: la riscrittura perdeva le dichiarazioni `xmlns` non usate, che
   `mc:Ignorable` cita per nome, e Word poteva rifiutare il file. Ora prefissi e
   dichiarazioni restano quelli del documento originale.
 - **Ripristino**: gli pseudonimi tornano anche se l'AI li ha riscritti in
-  maiuscolo, defangati o a fine frase.
+  maiuscolo, defangati o a fine frase. Quando lo pseudonimo non ha punti
+  (`user=mario[.]rossi`) il valore torna senza parentesi: `mario.rossi`.
 - **`LOGMASK_CLIENT_TERM_MODE=reversible`**: stesso token `CLIENT-…`, ma il nome
   e' salvato cifrato nel vault e il ripristino lo riporta. Il default non cambia.
   I due compose ora passano questa variabile al container: prima il valore nel

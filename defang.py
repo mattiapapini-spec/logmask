@@ -23,16 +23,22 @@ _LABEL = r"[A-Za-z0-9_\-]{1,63}"
 _LOCAL = r"(?:[A-Za-z0-9._%+\-]|" + DOT + r"){1,64}"
 _MARK_AHEAD = r"[A-Za-z0-9._%+@\-]{1,150}(?:" + DOT + "|" + AT + ")"
 
-HOST = (r"(?<![A-Za-z0-9])(?=" + _MARK_AHEAD + r")"
+# DOMINIO\\utente[.]cognome e' un valore solo, come nella forma normale; mai dopo
+# un separatore di percorso (C:\\Users\\x).
+_WIN_DOMAIN = r"(?:(?<![:\\/\w.])[A-Za-z][A-Za-z0-9\-]{1,20}\\(?!S-1-\d))?"
+
+HOST = (r"(?<![A-Za-z0-9])" + _WIN_DOMAIN + r"(?=" + _MARK_AHEAD + r")"
         r"(?:" + _LOCAL + r"(?:@|" + AT + r"))?"
         + _LABEL + r"(?:(?:\.|" + DOT + r")" + _LABEL + r"){0,20}")
-IPV6 = (r"(?<![A-Za-z0-9:])(?=[0-9A-Fa-f:]{0,40}" + COLON + r")"
+IPV6 = (r"(?<![A-Za-z0-9])(?=[0-9A-Fa-f:]{0,40}" + COLON + r")"
         r"[0-9A-Fa-f]{0,4}(?:(?:" + COLON + r"|:)[0-9A-Fa-f]{0,4}){2,7}(?![A-Za-z0-9])")
+# Negli elenchi di IOC (a,b;c) l'URL finisce dove comincia la voce dopo.
+_NEXT_ITEM = r"[,;](?:" + _SCHEME + r"(?::|\[:)|" + _MARK_AHEAD + ")"
 # L'autorita' puo' contenere i segni; dal primo / ? # in poi il testo e' quello
 # di un URL normale, con eventuali segni lasciati dove sono.
 URL = (r"\b" + _SCHEME + _SCHEME_SEP
-       + r"(?:" + DOT + "|" + AT + "|" + COLON + r"|\[/\]|\[[0-9A-Fa-f:]{2,45}\]"
-       + r"|[^\s\"'<>\\^`{}|\[\]])+")
+       + r"(?:(?!" + _NEXT_ITEM + ")(?:" + DOT + "|" + AT + "|" + COLON + r"|\[/\]|\[[0-9A-Fa-f:]{2,45}\]"
+       + r"|[^\s\"'<>\\^`{}|\[\]]))+")
 
 TOKEN_RX = re.compile(f"(?P<defhost>{HOST})|(?P<defipv6>{IPV6})", re.IGNORECASE)
 _URL_PARTS_RX = re.compile(
@@ -67,8 +73,11 @@ def restyle(original: str, value: str) -> str:
     numero i segni vanno nelle stesse posizioni; se erano tutti segnati lo
     restano tutti; altrimenti (evil.example[.]com) si segna solo l'ultimo.
     """
-    _, at_mark, domain = _split_at(original)
+    _, at_mark, domain = _split_at(original.rpartition("\\")[2])
     head, at, tail = value.rpartition("@")
+    if not at:
+        prefix, slash, tail = value.rpartition("\\")
+        head = prefix + slash
     marks = _SEP_RX.findall(domain)
     marked = [m for m in marks if m != "."]
     pieces = tail.split(".")

@@ -33,7 +33,7 @@ class CryptoAddressTests(unittest.TestCase):
         self.assertEqual(DLP_CATEGORIES["crypto_address"]["default"], "pseudonymize")
         for name, address in ADDRESSES.items():
             with self.subTest(name=name):
-                text = f"inviato a {address}, ok"
+                text = f"wallet {address}, ok"
                 self.assertTrue(scan_sensitive_residuals(text))
                 out = self.anon().process(text)
                 self.assertRegex(out, r"wallet-[a-z2-7]{12}")
@@ -47,6 +47,12 @@ class CryptoAddressTests(unittest.TestCase):
         prose = self.anon().process(f"verso {address}").split()[-1]
         self.assertIn(prose, self.anon().process(f"wallet_address={address}"))
 
+    def test_hedera_needs_context_or_checksum(self):
+        for text, found in (("conto 0.0.123456", 1), ("0.0.123456-vfmkw", 1), ("build 0.0.123456", 0)):
+            with self.subTest(text=text):
+                self.assertEqual(len(find_crypto_addresses(text)), found)
+        self.assertIn("wallet-", self.anon().process("hedera_account=0.0.123456"))
+
     def test_keep_leaves_it_readable(self):
         text = f"inviato a {ADDRESSES['evm']}"
         self.assertEqual(self.anon(crypto_address="keep").process(text), text)
@@ -59,7 +65,7 @@ class CryptoAddressTests(unittest.TestCase):
             ADDRESSES["stellar"][:-1] + "A",
             "0x" + "5c504ed4" * 8,                 # hash di transazione
             "b31b4bdd1b3392d7aed0cef340ca9670dcaa1122",  # sha1
-            "0.0.0.0", "versione 0.0.12", "10.0.0.1234",
+            "0.0.0.0", "versione 0.0.1234", "loss 0.0.1000%", "10.0.0.1234",
         ):
             with self.subTest(text=text):
                 self.assertEqual(find_crypto_addresses(text), [])

@@ -3,13 +3,15 @@
 # scaricare la base da Docker Hub e ricostruire.
 #
 # Uso sulla VM:
-#   sudo docker load -i logmask-0.27.2.tar
+#   sudo docker load -i logmask-0.28.0.tar
 #   sudo docker compose -f docker-compose.offline.yml up -d
 #
-# L'immagine deve avere il tag 'logmask:0.27.2' (vedi comando docker save).
+# L'immagine deve avere il tag 'logmask:0.28.0' (vedi comando docker save).
 services:
   logmask:
-    image: logmask:0.27.2
+    # Mai un'immagine precedente alla 0.28 con questo file: non sa che la chiave
+    # va spostata in ./keys e ne creerebbe una nuova sopra i vault esistenti.
+    image: logmask:0.28.0
     container_name: logmask
     ports:
       - "${LOGMASK_BIND:-127.0.0.1}:${LOGMASK_PORT:-8090}:8080"

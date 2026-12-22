@@ -157,8 +157,15 @@ def _declared_namespaces(xml_bytes: bytes) -> dict[str, str]:
     return found
 
 
+def _has_plain_elements(root) -> bool:
+    return any(isinstance(el.tag, str) and not el.tag.startswith("{") for el in root.iter())
+
+
 def _serialize(root, xml_bytes: bytes) -> bytes:
     declared = _declared_namespaces(xml_bytes)
+    if "" in declared and _has_plain_elements(root):
+        # Un default in testa catturerebbe gli elementi senza namespace.
+        del declared[""]
     with _NS_LOCK:
         saved = dict(ET._namespace_map)
         try:
