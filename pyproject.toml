@@ -15,7 +15,7 @@ license-files = ["LICENSE"]
 authors = [{ name = "Mattia Papini" }]
 requires-python = ">=3.11"
 dependencies = [
-  "cryptography>=42,<47",
+  "cryptography>=50,<52",
   "PyYAML>=6,<7",
 ]
 
@@ -23,7 +23,7 @@ dependencies = [
 logmask = "logmask:main"
 
 [tool.setuptools]
-py-modules = ["logmask", "vendor_kits", "dlp", "structured"]
+py-modules = ["logmask", "vendor_kits", "dlp", "structured", "defang"]
 packages = ["logmask_kits", "logmask_persons"]
 include-package-data = false
 

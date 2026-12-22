@@ -3,10 +3,7 @@
 ## Prossimo intervento raccomandato: hardening e key management
 
 - Docker Secrets per master key.
-- Separazione fisica tra vault e chiave.
-- Container non-root.
-- Filesystem read-only salvo directory dati.
-- Healthcheck e limiti runtime.
+- Limiti di memoria e CPU del container.
 - Rotazione chiavi e backup/restore verificati.
 
 ## Release successive

@@ -10,6 +10,7 @@ import os
 import re
 import tempfile
 import threading
+from urllib.parse import urlsplit
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Literal
@@ -80,7 +81,7 @@ AUTH_PATH = DATA / "auth.db"
 BOOTSTRAP_FILE = DATA / "bootstrap-admin.txt"
 SESSION_COOKIE = "logmask_session"
 CSRF_COOKIE = "logmask_csrf"
-COOKIE_SECURE = os.environ.get("LOGMASK_COOKIE_SECURE", "false").lower() in {"1", "true", "yes"}
+COOKIE_SECURE = os.environ.get("LOGMASK_COOKIE_SECURE", "true").strip().lower() not in {"0", "false", "no"}
 MAX_BODY_BYTES = int(os.environ.get("LOGMASK_MAX_BODY_BYTES", str(12 * 1024 * 1024)))
 MAX_FILE_BYTES = int(os.environ.get("LOGMASK_MAX_FILE_BYTES", str(8 * 1024 * 1024)))
 # Customer-name denylist: always elided from free text (v0.10.7).
@@ -289,10 +290,48 @@ def load_keep_fields() -> set[str]:
 app = FastAPI(title="logmask", version=VERSION, docs_url=None, redoc_url=None)
 
 
+def _document_client_term_mode() -> str:
+    """PST, DOCX e PDF non elidono mai: di LOGMASK_CLIENT_TERM_MODE conta solo
+    "reversible", che da' lo stesso token e in piu' lo tiene nel vault."""
+    mode = os.environ.get("LOGMASK_CLIENT_TERM_MODE", "").strip().lower()
+    return "reversible" if mode == "reversible" else "pseudonymize"
+
+
+def _refuse_new_key_over_existing_data() -> None:
+    """v0.28.0: una chiave nuova si crea solo se non c'e' niente da leggere.
+
+    Chi aggiorna passa da data/master.key a una chiave fuori dalla cartella dei
+    vault: se il file non e' ancora stato spostato, generarne uno nuovo in
+    silenzio renderebbe illeggibili tutti i vault. Meglio non partire.
+    """
+    old_key = DATA / "master.key"
+    if old_key != KEY_PATH and old_key.exists():
+        raise RuntimeError(
+            f"la chiave e' ancora in {old_key}, ma LOGMASK_KEY_FILE indica {KEY_PATH}. "
+            "Ferma il servizio, sposta li' il file (dalla cartella del compose: "
+            "mv data/master.key keys/master.key) e riavvia. Nessuna chiave e' stata creata.")
+    vaults = [p for p in (DATA / "vault.db", *(DATA / "tenants").glob("*/vault.db")) if p.exists()]
+    if vaults:
+        raise RuntimeError(
+            f"manca la chiave {KEY_PATH}, ma ci sono {len(vaults)} vault cifrati in {DATA}: "
+            "con una chiave nuova non si leggerebbero piu'. Ripristina la chiave dal backup, "
+            "oppure sposta altrove quei vault. Nessuna chiave e' stata creata.")
+
+
 def _master() -> bytes:
-    DATA.mkdir(parents=True, exist_ok=True)
-    KEY_PATH.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        DATA.mkdir(parents=True, exist_ok=True)
+        KEY_PATH.parent.mkdir(parents=True, exist_ok=True)
+        for folder in {DATA, KEY_PATH.parent}:
+            with tempfile.TemporaryFile(dir=folder):
+                pass
+    except OSError as exc:
+        uid = os.getuid() if hasattr(os, "getuid") else "?"
+        raise RuntimeError(
+            f"{DATA} e {KEY_PATH.parent} devono essere scrivibili dall'utente del servizio "
+            f"(uid {uid}): {exc}. Su Linux: sudo chown -R {uid} data keys") from exc
     if not KEY_PATH.exists():
+        _refuse_new_key_over_existing_data()
         KEY_PATH.write_text(base64.b64encode(os.urandom(32)).decode(), encoding="utf-8")
         try:
             os.chmod(KEY_PATH, 0o600)
@@ -641,9 +680,33 @@ class UpdateUserReq(BaseModel):
 # --------------------------------------------------------------- auth endpoints
 
 
+def _cookie_would_be_dropped(request: Request) -> bool:
+    """True se il browser scarterebbe il cookie Secure: http verso un host che
+    non e' il PC stesso. Dietro un reverse proxy l'app vede http anche quando il
+    browser usa HTTPS, quindi vale anche cio' che dichiarano proxy e browser. E'
+    solo un messaggio d'aiuto: un header falso non concede niente, perche' il
+    cookie resta Secure comunque."""
+    if not COOKIE_SECURE or request.url.scheme == "https":
+        return False
+    if request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower() == "https":
+        return False
+    origin = request.headers.get("origin", "").lower()
+    if not origin.startswith("http://"):
+        return False      # HTTPS dichiarato dal browser, oppure un client non browser
+    host = (urlsplit(origin).hostname or "")
+    return not (host in {"localhost", "::1"} or host.endswith(".localhost") or host.startswith("127."))
+
+
 @app.post("/api/login")
 def api_login(req: LoginReq, request: Request):
     ip = _client_ip(request)
+    if _cookie_would_be_dropped(request):
+        # Senza questo il login riesce, il browser scarta il cookie e l'utente
+        # torna alla pagina di accesso senza capire perche'.
+        return JSONResponse({"error": (
+            "connessione non cifrata: apri LogMask in HTTPS, oppure da questo PC con "
+            "http://127.0.0.1. Solo su una rete fidata: LOGMASK_COOKIE_SECURE=false")},
+            status_code=400)
     try:
         token, csrf, user = AUTH.authenticate(req.username, req.password, ip)
     except RateLimited as exc:
@@ -1067,7 +1130,7 @@ async def api_anonymize_pst(
         preserve_subnet=False, keep_domain=False, keep_scope=True, ip_mode=ip_mode,
         url_mode=url_mode if url_mode in ("none", "internal", "all") else "all",
         client_terms=load_client_terms(),
-        client_term_mode="pseudonymize",
+        client_term_mode=_document_client_term_mode(),
         dlp_policy=dict(NO_ELISION_DLP_POLICY),          # v0.23.0: mai elisioni
         tenant_networks=load_tenant_networks() if mask_tenant_networks else (),
         host_terms=load_host_terms(),
@@ -1161,7 +1224,7 @@ async def api_anonymize_docx(
         # v0.23.0: documenti e posta non vengono mai elisi, nemmeno se
         # l'installazione ha impostato LOGMASK_CLIENT_TERM_MODE=elide/label:
         # un .docx con [ELIDED] al posto del nome cliente non e' ripristinabile.
-        client_term_mode="pseudonymize",
+        client_term_mode=_document_client_term_mode(),
         dlp_policy=dict(NO_ELISION_DLP_POLICY),
         tenant_networks=load_tenant_networks() if mask_tenant_networks else (),
         host_terms=load_host_terms(),
@@ -1239,7 +1302,7 @@ def _binary_options(ip_mode: str, url_mode: str, mask_tenant_networks: bool) -> 
         preserve_subnet=False, keep_domain=False, keep_scope=True, ip_mode=ip_mode,
         url_mode=url_mode if url_mode in ("none", "internal", "all") else "all",
         client_terms=load_client_terms(),
-        client_term_mode="pseudonymize",
+        client_term_mode=_document_client_term_mode(),
         dlp_policy=dict(NO_ELISION_DLP_POLICY),
         tenant_networks=load_tenant_networks() if mask_tenant_networks else (),
         host_terms=load_host_terms(),

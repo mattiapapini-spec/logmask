@@ -141,15 +141,38 @@ Accesso:
 
 ```text
 http://127.0.0.1:8090
-http://IP_PRIVATO_DEL_PC:8090
 ```
 
-Per limitare l'ascolto a localhost:
+Il servizio risponde solo su questo PC. Per aprirlo alla rete locale mettilo
+dietro un reverse proxy HTTPS e imposta `LOGMASK_BIND=0.0.0.0` nel file `.env`:
+il cookie di sessione viaggia solo in HTTPS (o su localhost). Se accetti l'HTTP
+in chiaro su una rete fidata serve anche `LOGMASK_COOKIE_SECURE=false`. Vale
+anche per un browser che non accetta cookie `Secure` su `http://127.0.0.1`: il
+sintomo e' il login che riporta alla pagina di accesso.
 
-```powershell
-$env:LOGMASK_BIND = "127.0.0.1"
-docker compose up -d
+Il container non gira come root (uid 1000) e ha il filesystem in sola lettura,
+tranne `data/` e `keys/`. Su Linux le due cartelle devono essere di quell'utente:
+
+```bash
+mkdir -p data keys && sudo chown -R 1000:1000 data keys
+# oppure, per usare il tuo utente: LOGMASK_UID e LOGMASK_GID in .env
 ```
+
+## Aggiornamento alla 0.28
+
+La chiave passa da `data/master.key` a `keys/master.key`, cosi' una copia di
+`data/` da sola non basta a riportare in chiaro i valori. Prima di riavviare:
+
+```bash
+docker compose down
+mkdir -p keys && mv data/master.key keys/master.key
+sudo chown -R 1000:1000 data keys   # solo Linux
+docker compose up -d --build
+```
+
+Se la chiave non e' stata spostata il servizio non parte e dice cosa fare: non
+crea mai una chiave nuova sopra vault esistenti. Salva `keys/` e `data/` in due
+backup diversi: senza la chiave i vault non si leggono piu'.
 
 ## Primo accesso
 
@@ -179,14 +202,14 @@ Il caricamento viene letto nel browser e inviato al backend solo al momento dell
 Policy predefinita:
 
 ```powershell
-python logmask.py --key data/master.key --vault data/vault.db anonymize `
+python logmask.py --key keys/master.key --vault data/vault.db anonymize `
   --tenant acme --format auto --safe --ip-mode internal input.json -o output.json
 ```
 
 Override DLP:
 
 ```powershell
-python logmask.py --key data/master.key --vault data/vault.db anonymize `
+python logmask.py --key keys/master.key --vault data/vault.db anonymize `
   --tenant acme --safe --dlp private_key=block --dlp iban=pseudonymize `
   input.log -o output.log
 ```
@@ -194,7 +217,7 @@ python logmask.py --key data/master.key --vault data/vault.db anonymize `
 Policy da file:
 
 ```powershell
-python logmask.py --key data/master.key --vault data/vault.db anonymize `
+python logmask.py --key keys/master.key --vault data/vault.db anonymize `
   --tenant acme --safe --dlp-policy .\examples\dlp\policy.json `
   input.log -o output.log
 ```
@@ -202,7 +225,7 @@ python logmask.py --key data/master.key --vault data/vault.db anonymize `
 Reverse:
 
 ```powershell
-python logmask.py --key data/master.key --vault data/vault.db deanonymize `
+python logmask.py --key keys/master.key --vault data/vault.db deanonymize `
   --tenant acme --format auto output.json -o restored.json
 ```
 
@@ -248,7 +271,7 @@ Gli utenti non amministratori operano soltanto sui tenant assegnati.
 - vault tenant: `data/tenants/<tenant>/vault.db`;
 - vault precedente: tenant `legacy`, `data/vault.db`;
 - autenticazione e audit: `data/auth.db`;
-- master key: `data/master.key`.
+- master key: `keys/master.key` con Docker Compose (`LOGMASK_KEY_FILE`), `data/master.key` senza.
 
 Lo stesso dato genera pseudonimi differenti tra tenant. I secret con policy `redact` non vengono inseriti nel vault.
 
@@ -282,8 +305,8 @@ Quattro file opzionali, ricaricati a caldo, uno per riga con commenti `#`:
 (convenzioni hostname, wildcard `*`), `tenant_networks.txt` (CIDR del cliente),
 `keep_fields.txt` (colonne extra in chiaro in Safe mode). Template fittizi in
 `examples/data/*.txt.example`: copiali in `data/` e personalizzali. La cartella
-`data/` e' in `.gitignore` (contiene master key, vault e nomi reali): non va
-mai committata ne' inclusa in una release.
+`data/` e `keys/` sono in `.gitignore` (vault, nomi reali e master key): non
+vanno mai committate ne' incluse in una release.
 
 ## Aggiornamento dalla 0.7
 
@@ -311,7 +334,7 @@ Non sono previste migrazioni distruttive del vault.
 - il caricamento web legge il file interamente in memoria: servono circa
   64 MB fissi piu' ~12,7 MB per ogni MB di input (un upload da 64 MiB richiede
   ~900 MB di RAM e ~90 s); per export grandi usare la sessione multi-file o la CLI;
-- master key e vault sono ancora nello stesso volume e il container gira come root: l'hardening 0.5 resta da implementare.
+- gli indirizzi Solana e gli hash di transazione non sono riconosciuti come indirizzi blockchain;
 - i PST vengono estratti e anonimizzati in NDJSON/CSV: la riscrittura di un .pst non e' supportata;
 - le regole kit utente (data/kits/) hanno priorita': un `action: keep` errato espone il campo — rivedere sempre i TODO delle proposte;
 - il progetto non ha ricevuto un audit di sicurezza indipendente: vedere SECURITY.md e rivedere l'output prima di condividerlo.

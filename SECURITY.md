@@ -17,12 +17,15 @@ prima di condividerlo.
   tra tenant.
 - Safe mode fail-closed: i campi non classificati vengono elisi, non esposti.
 - Nomi cliente configurati: token irreversibile (CLIENT-xxxxxx), mai nel vault.
+  Solo con `LOGMASK_CLIENT_TERM_MODE=reversible` il nome e' salvato, cifrato.
 - Verifica residui: l'output viene bloccato se contiene valori sensibili noti.
 
 ## Cosa NON protegge (leggere prima dell'uso)
 
-- Chi ha accesso alla cartella `data/` (master key + vault) puo' invertire gli
-  pseudonimi: proteggi il volume (permessi, cifratura disco, backup cifrati).
+- Chi ha sia `keys/` (master key) sia `data/` (vault) puo' invertire gli
+  pseudonimi: proteggi le due cartelle (permessi, cifratura disco) e tienile in
+  backup diversi. Sullo stesso PC la separazione aiuta con copie e backup, non
+  contro chi e' gia' amministratore della macchina.
 - Non e' una DLP completa: un secret non etichettato e senza forma
   riconoscibile puo' sfuggire; testo libero anomalo puo' contenere PII non
   rilevata.
@@ -33,8 +36,8 @@ prima di condividerlo.
   espone il campo. Rivedi i TODO delle proposte generate.
 - Nessun TLS integrato: esporre solo dietro reverse proxy HTTPS, mai su rete
   non fidata.
-- Il container gira come root e master key/vault condividono il volume:
-  hardening pianificato, non ancora implementato.
+- Il container non gira come root, senza capability e in sola lettura tranne
+  `data/` e `keys/`; di default risponde solo su 127.0.0.1.
 
 ## Segnalare una vulnerabilita'
 

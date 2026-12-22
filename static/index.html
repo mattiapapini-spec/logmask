@@ -709,7 +709,8 @@ it:`
 <tr><td>CF / IBAN / P.IVA</td><td><code>cf-…</code> · <code>iban-…</code> · <code>vat-…</code></td><td>sì</td></tr>
 <tr><td>indirizzo / persona</td><td><code>addr-…</code> · <code>person-…</code></td><td>sì</td></tr>
 <tr><td>segreto</td><td><code>secret-…</code></td><td><b>no</b></td></tr>
-<tr><td>nome cliente</td><td><code>CLIENT-…</code></td><td><b>no</b></td></tr>
+<tr><td>indirizzo blockchain</td><td><code>wallet-…</code></td><td>sì</td></tr>
+<tr><td>nome cliente</td><td><code>CLIENT-…</code></td><td><b>no</b> (sì con <code>LOGMASK_CLIENT_TERM_MODE=reversible</code>)</td></tr>
 <tr><td>eliso</td><td><code>[ELIDED]</code></td><td><b>no</b></td></tr></table>
 
 <h2>Campi non tracciati</h2>
@@ -758,7 +759,8 @@ en:`
 <tr><td>tax id / IBAN / VAT</td><td><code>cf-…</code> · <code>iban-…</code> · <code>vat-…</code></td><td>yes</td></tr>
 <tr><td>address / person</td><td><code>addr-…</code> · <code>person-…</code></td><td>yes</td></tr>
 <tr><td>secret</td><td><code>secret-…</code></td><td><b>no</b></td></tr>
-<tr><td>client name</td><td><code>CLIENT-…</code></td><td><b>no</b></td></tr>
+<tr><td>blockchain address</td><td><code>wallet-…</code></td><td>yes</td></tr>
+<tr><td>client name</td><td><code>CLIENT-…</code></td><td><b>no</b> (yes with <code>LOGMASK_CLIENT_TERM_MODE=reversible</code>)</td></tr>
 <tr><td>elided</td><td><code>[ELIDED]</code></td><td><b>no</b></td></tr></table>
 
 <h2>Untracked fields</h2>

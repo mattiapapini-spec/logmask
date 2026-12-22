@@ -131,13 +131,9 @@ docker compose up -d
 
 ### Esposizione di rete
 
-Per impostazione predefinita il container si lega a `0.0.0.0`, cioè è raggiungibile da tutta la LAN. Per un deployment su singola postazione, accessibile solo dall'host, imposta:
+Per impostazione predefinita il container risponde solo su `127.0.0.1`. Per servire la LAN mettilo dietro un reverse proxy HTTPS e imposta `LOGMASK_BIND=0.0.0.0` nel file `.env`: i cookie di sessione sono `Secure`, quindi l'HTTP in chiaro funziona solo su localhost, a meno di impostare anche `LOGMASK_COOKIE_SECURE=false`. Vedi [§13](#13-modello-di-sicurezza).
 
-```
-LOGMASK_BIND=127.0.0.1
-```
-
-nel file `.env`. Per uno strumento che tratta log di clienti vale la pena deciderlo consapevolmente; vedi [§13](#13-modello-di-sicurezza).
+Il container gira con uid 1000 (`LOGMASK_UID` / `LOGMASK_GID`) e filesystem in sola lettura; `./data` e `./keys` devono essere scrivibili da quell'utente.
 
 ### Porte
 
@@ -158,12 +154,12 @@ La configurazione avviene interamente tramite variabili d'ambiente (tipicamente 
 | Variabile | Default | Scopo |
 |---|---|---|
 | `LOGMASK_DATA` | `/data` | Cartella dati (vault, chiave, file di config) |
-| `LOGMASK_BIND` | `0.0.0.0` | Indirizzo di bind; `127.0.0.1` per solo host |
+| `LOGMASK_BIND` | `127.0.0.1` | Indirizzo di bind (compose); `0.0.0.0` per la LAN, dietro HTTPS |
 | `LOGMASK_PORT` | `8090` | Porta pubblicata sull'host |
 | `LOGMASK_ADMIN_USER` | `admin` | Username admin di bootstrap |
 | `LOGMASK_ADMIN_PASSWORD` | *(casuale)* | Password admin di bootstrap; se vuota, scritta in `data/bootstrap-admin.txt` |
-| `LOGMASK_KEY_FILE` | `data/master.key` | Posizione chiave master (32 byte, `0600`) |
-| `LOGMASK_COOKIE_SECURE` | `false` | `true` dietro HTTPS per marcare i cookie Secure |
+| `LOGMASK_KEY_FILE` | `keys/master.key` (compose), altrimenti `data/master.key` | Posizione chiave master (32 byte, `0600`) |
+| `LOGMASK_COOKIE_SECURE` | `true` | `false` solo per HTTP in chiaro su una rete fidata |
 | `LOGMASK_SESSION_IDLE_SECONDS` | `1800` | Timeout sessione inattiva |
 | `LOGMASK_SESSION_MAX_SECONDS` | `28800` | Durata massima assoluta della sessione |
 | `LOGMASK_LOGIN_MAX_FAILURES` | `5` | Login falliti prima del blocco |
@@ -171,7 +167,7 @@ La configurazione avviene interamente tramite variabili d'ambiente (tipicamente 
 | `LOGMASK_MAX_BODY_BYTES` | `12582912` | Corpo massimo della richiesta |
 | `LOGMASK_MAX_FILE_BYTES` | `8388608` | Dimensione massima file caricato |
 | `LOGMASK_CLIENT_TERMS` / `_FILE` | — | Nomi cliente da mascherare/scrubbare (inline o file) |
-| `LOGMASK_CLIENT_TERM_MODE` | `pseudonymize` | `pseudonymize` \| `elide` \| `label` |
+| `LOGMASK_CLIENT_TERM_MODE` | `pseudonymize` | `pseudonymize` \| `reversible` \| `elide` \| `label` |
 | `LOGMASK_CLIENT_TERM_LABEL` | `[CLIENTE]` | Etichetta usata quando la modalità è `label` |
 | `LOGMASK_HOST_TERMS` / `_FILE` | — | Glob di nomi host di proprietà del tenant |
 | `LOGMASK_TENANT_NETWORKS` / `_FILE` | — | CIDR pubblici che identificano il cliente |
@@ -342,10 +338,11 @@ Elaborare un output già mascherato non lo cambia: uno pseudonimo esistente vien
 | indirizzo | `Via Roma 12` | `addr-6krvk6xmear5` | sì |
 | persona | `Mario Rossi` | `person-… person-…` | sì |
 | id cloud / UUID | `6f0c9a7e-…` | `cloud-g2xiyb2gkiq5` | sì |
+| indirizzo blockchain | `0x5290…9EE7` | `wallet-…` | sì |
 | SID | `S-1-5-21-…` | `S-1-5-21-…` (sintetico) | sì |
 | id opaco | (id base64 / hex) | `id-…` | sì |
 | **segreto** | `password=Estate2024!` | `secret-…` | **no** (mai nel vault) |
-| **nome cliente** | `Acme Spa` | `CLIENT-…` | **no** (mai nel vault) |
+| **nome cliente** | `Acme Spa` | `CLIENT-…` | **no** (mai nel vault), salvo `LOGMASK_CLIENT_TERM_MODE=reversible` |
 | **eliso** | (non classificato, Safe mode) | `[ELIDED]` | **no** |
 
 Gli IPv4 sintetici usano gli intervalli di benchmarking `198.18.0.0/15` (RFC 2544/6890) così da non poter essere confusi con indirizzi reali di produzione o privati; `198.18/16` marca le sorgenti interne e `198.19/16` quelle esterne. Gli IPv6 sintetici usano `fd00::/8` (unique-local). I MAC sintetici usano il prefisso locally-administered `02:…`.
@@ -395,6 +392,7 @@ Indipendentemente dai kit vendor, una scansione DLP trova i valori sensibili ad 
 | `address` | address | pseudonymize |
 | `vat_id` | vat | pseudonymize |
 | `cloud_id` | cloud | pseudonymize |
+| `crypto_address` | wallet | pseudonymize |
 | `sensitive_url` | secret | redact |
 
 Azioni: `pseudonymize` (token reversibile), `redact` (`[ELIDED]`, irreversibile), `block` (fa fallire l'output), `keep` (lascia in chiaro).
@@ -490,7 +488,7 @@ Gli errori sono restituiti come JSON con un campo `detail` e, per gli errori imp
 ### Autenticazione e sessioni
 
 - **Le password** sono hashate con Argon2 (`time_cost=3`, `memory_cost=64 MiB`, `parallelism=2`); lunghezza minima 12; lo username non può comparire nella password.
-- **Le sessioni** sono cookie marcati `HttpOnly` e `SameSite=strict`; imposta `LOGMASK_COOKIE_SECURE=true` dietro HTTPS. Vengono applicati timeout di inattività e durata assoluta.
+- **Le sessioni** sono cookie marcati `HttpOnly` e `SameSite=strict`; sono anche `Secure`, salvo `LOGMASK_COOKIE_SECURE=false`. Vengono applicati timeout di inattività e durata assoluta.
 - **Il CSRF** usa double-submit: un cookie `logmask_csrf` non-`HttpOnly` deve essere ripetuto nell'header `X-CSRF-Token` a ogni richiesta che modifica lo stato.
 - **Rate limiting sul login**: dopo `LOGMASK_LOGIN_MAX_FAILURES` fallimenti nella finestra, l'account è bloccato per la durata della finestra.
 - **L'admin di bootstrap** deve cambiare la password al primo accesso prima di qualsiasi altra azione.
@@ -529,8 +527,8 @@ Gli identificatori di tenant sono validati da regex e canonicalizzati in una for
 
 ### Considerazioni residue (responsabilità dell'operatore)
 
-- Il bind predefinito è `0.0.0.0` (raggiungibile da LAN); imposta `LOGMASK_BIND=127.0.0.1` per uso solo host.
-- Il container gira come root; i tetti sugli input di cui sopra mitigano ma non eliminano questo aspetto.
+- Il bind predefinito è `127.0.0.1`; aprire il servizio alla LAN è una scelta deliberata e richiede un reverse proxy HTTPS.
+- Il container gira senza privilegi, senza capability e in sola lettura tranne `data/` e `keys/`. Salva le due cartelle in backup separati: insieme invertono ogni token.
 - `readpst` è codice C di terze parti; il timeout e il tetto sulla dimensione ne limitano l'impatto, non le vulnerabilità interne.
 - `client_terms.txt` e `person_terms.txt` contengono valori reali e identificativi e vanno protetti di conseguenza.
 

@@ -3,21 +3,26 @@
 # scaricare la base da Docker Hub e ricostruire.
 #
 # Uso sulla VM:
-#   sudo docker load -i logmask-0.27.2.tar
+#   sudo docker load -i logmask-0.28.0.tar
 #   sudo docker compose -f docker-compose.offline.yml up -d
 #
-# L'immagine deve avere il tag 'logmask:0.27.2' (vedi comando docker save).
+# L'immagine deve avere il tag 'logmask:0.28.0' (vedi comando docker save).
 services:
   logmask:
-    image: logmask:0.27.2
+    # Mai un'immagine precedente alla 0.28 con questo file: non sa che la chiave
+    # va spostata in ./keys e ne creerebbe una nuova sopra i vault esistenti.
+    image: logmask:0.28.0
     container_name: logmask
     ports:
-      - "${LOGMASK_BIND:-0.0.0.0}:${LOGMASK_PORT:-8090}:8080"
+      - "${LOGMASK_BIND:-127.0.0.1}:${LOGMASK_PORT:-8090}:8080"
     environment:
       LOGMASK_DATA: /data
+      LOGMASK_KEY_FILE: /keys/master.key
       LOGMASK_ADMIN_USER: "${LOGMASK_ADMIN_USER:-admin}"
       LOGMASK_ADMIN_PASSWORD: "${LOGMASK_ADMIN_PASSWORD:-}"
-      LOGMASK_COOKIE_SECURE: "${LOGMASK_COOKIE_SECURE:-false}"
+      LOGMASK_CLIENT_TERM_MODE: "${LOGMASK_CLIENT_TERM_MODE:-pseudonymize}"
+      LOGMASK_CLIENT_TERM_LABEL: "${LOGMASK_CLIENT_TERM_LABEL:-[CLIENTE]}"
+      LOGMASK_COOKIE_SECURE: "${LOGMASK_COOKIE_SECURE:-true}"
       LOGMASK_SESSION_IDLE_SECONDS: "${LOGMASK_SESSION_IDLE_SECONDS:-1800}"
       LOGMASK_SESSION_MAX_SECONDS: "${LOGMASK_SESSION_MAX_SECONDS:-28800}"
       LOGMASK_LOGIN_MAX_FAILURES: "${LOGMASK_LOGIN_MAX_FAILURES:-5}"
@@ -26,4 +31,18 @@ services:
       LOGMASK_MAX_FILE_BYTES: "${LOGMASK_MAX_FILE_BYTES:-8388608}"
     volumes:
       - ./data:/data
+      # La chiave sta in una cartella diversa dai vault: chi copia o salva
+      # ./data da sola non puo' riportare in chiaro niente. Backup separati.
+      - ./keys:/keys
+    user: "${LOGMASK_UID:-1000}:${LOGMASK_GID:-1000}"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
     restart: unless-stopped
