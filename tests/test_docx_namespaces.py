@@ -90,6 +90,13 @@ class NamespaceTests(unittest.TestCase):
         self.assertEqual([e.tag for e in ET.fromstring(xml).iter()],
                          [e.tag for e in ET.fromstring(doc).iter()])
 
+    def test_dropped_default_does_not_clash_with_a_real_ns0(self):
+        doc = ('<?xml version="1.0"?><root xmlns="urn:a" xmlns:ns0="urn:b" xmlns:d0="urn:c">'
+               f'<ns0:q/><c xmlns=""/><p xmlns="{W}"/></root>')
+        xml = docx_anon._serialize(ET.fromstring(doc), doc.encode()).decode()
+        self.assertEqual([e.tag for e in ET.fromstring(xml).iter()],
+                         [e.tag for e in ET.fromstring(doc).iter()])
+
     def test_restore_keeps_them_too(self):
         masked = docx_anon.anonymize_docx(build(), self.scrub).data
         restore = Deanonymizer(self.vault, Options()).process

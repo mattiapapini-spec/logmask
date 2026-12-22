@@ -106,6 +106,31 @@ class DefangedMaskingTests(Base):
                 self.assertEqual(self.anon().process(out), out)
         self.assertEqual(self.restore(self.anon().process("user=CORP\\mrossi x")), "user=CORP\\mrossi x")
 
+    def test_rest_of_a_partly_masked_value_does_not_leak(self):
+        for text, secret in (("username=mrossi:Hunter2pass", "Hunter2"), ("username=mrossi/lbianchi", "lbianchi"),
+                             ("account_name=mrossi|lbianchi|gverdi", "gverdi"),
+                             ("hostname=srv01:Hunter2pass", "Hunter2")):
+            with self.subTest(text=text):
+                self.assertNotIn(secret, self.anon().process(text))
+
+    def test_escaped_newline_is_not_a_windows_domain(self):
+        for text in (r"user=mrossi\nhost=x", r"user=mrossi\nsrc_ip=192.0.2.5 ok", r"user:foo\nBar"):
+            with self.subTest(text=text):
+                self.assertNotIn("DOM-", self.anon().process(text))
+        self.assertIn("DOM-", self.anon().process(r"user=CORP\nrossi ok"))
+
+    def test_double_backslash_defanged_user(self):
+        out = self.anon().process("user=CORP\\\\m[.]rossi")
+        self.assertRegex(out, r"^user=DOM-[a-z2-7]{8}\\\\usr-[a-z2-7]{8}$")
+
+    def test_query_is_elided_even_after_a_nested_url(self):
+        for text in ("https://a.acme-corp.com/cb?next=1,https://b.acme-corp.com/y&user=mrossi&t=tok_live_9f8e7d6c",
+                     "hxxps://a[.]acme-corp[.]com/p?u=1,hxxps://b[.]acme-corp[.]com/y&user=mrossi&t=tok_live_9f8e7d6c"):
+            with self.subTest(text=text):
+                out = self.anon().process(text)
+                for secret in ("mrossi", "tok_live", "acme-corp"):
+                    self.assertNotIn(secret, out)
+
     def test_comma_separated_ioc_list(self):
         text = ("IOC: hxxp://evil-domain[.]com/a.php,hxxps://portal[.]acme-corp[.]com/login;"
                 "hxxp://10[.]1[.]2[.]3/x,10[.]9[.]8[.]7")

@@ -48,7 +48,9 @@ class CryptoAddressTests(unittest.TestCase):
         self.assertIn(prose, self.anon().process(f"wallet_address={address}"))
 
     def test_hedera_needs_context_or_checksum(self):
-        for text, found in (("conto 0.0.123456", 1), ("0.0.123456-vfmkw", 1), ("build 0.0.123456", 0)):
+        for text, found in (("conto 0.0.123456", 1), ("0.0.123456-vfmkw", 1), ("build 0.0.123456", 0),
+                            ("sconto 0.0.1500 applicato", 0), ("account_version: 0.0.1234", 0),
+                            ("Hedera: " + ",".join(f"0.0.12345{n}" for n in range(7)), 7)):
             with self.subTest(text=text):
                 self.assertEqual(len(find_crypto_addresses(text)), found)
         self.assertIn("wallet-", self.anon().process("hedera_account=0.0.123456"))

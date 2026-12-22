@@ -566,7 +566,9 @@ PATTERNS = {
     # (timestamps, small integers, booleans).
     "url": (r"(?P<url>\bh(?:tt|xx)ps?://"
             # v0.28.0: "url1,url2" sono due URL, non un percorso solo
-            r"(?:(?![,;]h(?:tt|xx)ps?://)[^\s\"'<>\\^`{}|\[\]])+)"),
+            # (ma dentro la query no: li' tutto viene eliso insieme)
+            r"(?:(?![,;]h(?:tt|xx)ps?://)[^\s\"'<>\\^`{}|\[\]?#])+"
+            r"(?:[?#][^\s\"'<>\\^`{}|\[\]]*)?)"),
     # v0.26.2: local part e dominio LIMITATI. Con "+" illimitato la scansione
     # e' quadratica: "user_user_user..." (nessun @) fa ritentare @ a ogni
     # posizione - 8000 caratteri = 11s, un file di un solo token blocca il
@@ -600,8 +602,10 @@ PATTERNS = {
         r"src_user|dst_user|samaccountname|account_name|login|uid)"
         r"(?P<usep>\s*[=:]\s*\"?)"
         # v0.28.0: "user=CORP\\mrossi" si fermava alla barra e mrossi restava in
-        # chiaro. (?!S-1-) come in winuser.
-        r"(?:(?P<udom>[A-Za-z][A-Za-z0-9\-]{1,20})(?P<uslash>\\{1,2})(?!S-1-\d))?"
+        # chiaro. (?!S-1-) come in winuser; "mrossi\\nhost=..." e' un a capo
+        # scritto come \\n, non un dominio.
+        r"(?:(?P<udom>[A-Za-z][A-Za-z0-9\-]{1,20})(?P<uslash>\\{1,2})(?!S-1-\d)"
+        r"(?!(?-i:[nrt](?:[A-Z]|[A-Za-z_ ]{0,30}\s*[=:])|x[0-9a-f]{2}|u[0-9a-f]{4})))?"
         r"(?P<uval>[A-Za-z0-9._\-$]{2,32}))"
     ),
     # "workstation WKS-0421", "server srv01", "host: DB-03" in free text.
@@ -1754,9 +1758,9 @@ class Anonymizer:
     def _sub_in_context(self, before: str, plain: str) -> str:
         """plain mascherato come se stesse scritto dopo before: "user=" e
         "Account Name:" decidono il tipo di pseudonimo. before non cambia."""
-        dom, slash, user = plain.partition("\\")
-        if slash and dom.lower() not in NOT_DOMAINS:
-            return f"{self.map_windomain(dom)}\\{self.map_user(user)}"
+        win = re.fullmatch(r"([^\\]+)(\\{1,2})([^\\]+)", plain)
+        if win and win[1].lower() not in NOT_DOMAINS:
+            return self.map_windomain(win[1]) + win[2] + self.map_user(win[3])
         if UPN_RX.fullmatch(plain):
             return self._map_upn(plain)
         if "+" in plain and re.fullmatch(PATTERNS["email"], plain, re.IGNORECASE):
@@ -2226,8 +2230,8 @@ class Anonymizer:
         token = raw.strip("\"'")
         if not _identity_kv_value_ok(token) or _defanged_at_value(match):
             return match.group(0)
-        own = PSEUDO_RX.match(token)
-        if own and re.match(r"[|>)\]}/\\:]", token[own.end():]) and self._own_pseudo(own.group(0)):
+        rest = PSEUDO_RX.sub(lambda m: "" if self._own_pseudo(m.group(0)) else m.group(0), token)
+        if rest != token and not re.search(r"\w", rest):
             return match.group(0)      # username=usr-xxxx) : gia' mascherato
         self.counts[counter] += 1
         masked = self._map(kind, token)

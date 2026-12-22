@@ -25,7 +25,7 @@ _MARK_AHEAD = r"[A-Za-z0-9._%+@\-]{1,150}(?:" + DOT + "|" + AT + ")"
 
 # DOMINIO\\utente[.]cognome e' un valore solo, come nella forma normale; mai dopo
 # un separatore di percorso (C:\\Users\\x).
-_WIN_DOMAIN = r"(?:(?<![:\\/\w.])[A-Za-z][A-Za-z0-9\-]{1,20}\\(?!S-1-\d))?"
+_WIN_DOMAIN = r"(?:(?<![:\\/\w.])[A-Za-z][A-Za-z0-9\-]{1,20}\\{1,2}(?!S-1-\d))?"
 
 HOST = (r"(?<![A-Za-z0-9])" + _WIN_DOMAIN + r"(?=" + _MARK_AHEAD + r")"
         r"(?:" + _LOCAL + r"(?:@|" + AT + r"))?"
@@ -38,7 +38,9 @@ _NEXT_ITEM = r"[,;](?:" + _SCHEME + r"(?::|\[:)|" + _MARK_AHEAD + ")"
 # di un URL normale, con eventuali segni lasciati dove sono.
 URL = (r"\b" + _SCHEME + _SCHEME_SEP
        + r"(?:(?!" + _NEXT_ITEM + ")(?:" + DOT + "|" + AT + "|" + COLON + r"|\[/\]|\[[0-9A-Fa-f:]{2,45}\]"
-       + r"|[^\s\"'<>\\^`{}|\[\]]))+")
+       + r"|[^\s\"'<>\\^`{}|\[\]?#]))+"
+       # nella query niente divisioni: tutto quello che segue viene eliso insieme
+       + r"(?:[?#](?:" + DOT + "|" + AT + "|" + COLON + r"|[^\s\"'<>\\^`{}|\[\]])*)?")
 
 TOKEN_RX = re.compile(f"(?P<defhost>{HOST})|(?P<defipv6>{IPV6})", re.IGNORECASE)
 _URL_PARTS_RX = re.compile(

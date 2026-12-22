@@ -165,7 +165,10 @@ def _serialize(root, xml_bytes: bytes) -> bytes:
     declared = _declared_namespaces(xml_bytes)
     if "" in declared and _has_plain_elements(root):
         # Un default in testa catturerebbe gli elementi senza namespace.
-        del declared[""]
+        uri, n = declared.pop(""), 0
+        while f"d{n}" in declared:
+            n += 1
+        declared[f"d{n}"] = uri
     with _NS_LOCK:
         saved = dict(ET._namespace_map)
         try:

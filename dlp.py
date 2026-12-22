@@ -327,7 +327,9 @@ BECH32_RX = re.compile(
     r"(?<![A-Za-z0-9])(?:bc|tb|ltc)1[ac-hj-np-z02-9]{11,87}(?![A-Za-z0-9])", re.IGNORECASE)
 STELLAR_RX = re.compile(r"(?<![A-Za-z0-9])G[A-Z2-7]{55}(?![A-Za-z0-9])")
 HEDERA_RX = re.compile(r"(?<![\w.\-])0\.0\.[1-9]\d{3,9}(?P<check>-[a-z]{5})?(?![\w%]|\.\d)")
-_HEDERA_CONTEXT_RX = re.compile(r"hedera|hbar|hashgraph|hashscan|wallet|account|conto", re.IGNORECASE)
+_HEDERA_CONTEXT_RX = re.compile(
+    r"(?<![a-z])(?:hedera|hbar|hashgraph|hashscan|wallet)(?![a-z])"
+    r"|(?<![a-z])(?:account|conto)(?:[_ ]?id)?\W{0,3}$", re.IGNORECASE)
 _B58_BTC = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 _B58_XRP = "rpshnaf39wBUDNEGHJKLM4PQRST7VWXYZ2bcdeCg65jkm8oFqi1tuvAxyz"
 _BECH32 = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
@@ -375,10 +377,16 @@ def _stellar_ok(value: str) -> bool:
     return raw[0] == 6 << 3 and crc.to_bytes(2, "little") == raw[33:]
 
 
-def _hedera_ok(m: re.Match) -> bool:
+def _hedera_addresses(text: str) -> list[tuple[int, int, str]]:
     """0.0.1234 e' anche un numero di versione: serve il suffisso di controllo
-    (0.0.1234-abcde) o una parola che parli di conti poco prima."""
-    return bool(m["check"] or _HEDERA_CONTEXT_RX.search(m.string[max(0, m.start() - 40):m.start()]))
+    (0.0.1234-abcde) o una parola che parli di conti poco prima. In un elenco
+    il contesto sta davanti al primo e vale per i successivi."""
+    found: list[tuple[int, int, str]] = []
+    for m in HEDERA_RX.finditer(text):
+        listed = found and re.fullmatch(r"[,;\s]{1,3}", text[found[-1][1]:m.start()][:4])
+        if m["check"] or listed or _HEDERA_CONTEXT_RX.search(text[max(0, m.start() - 40):m.start()]):
+            found.append((m.start(), m.end(), m.group(0)))
+    return found
 
 
 def find_crypto_addresses(text: str) -> list[tuple[int, int, str]]:
@@ -388,11 +396,10 @@ def find_crypto_addresses(text: str) -> list[tuple[int, int, str]]:
          or (v[0] == "r" and _base58check(v, _B58_XRP))),
         (BECH32_RX, _bech32_ok),
         (STELLAR_RX, _stellar_ok),
-        (HEDERA_RX, None),
     )
     return [(m.start(), m.end(), m.group(0))
             for rx, check in checks for m in rx.finditer(text)
-            if (_hedera_ok(m) if rx is HEDERA_RX else check is None or check(m.group(0)))]
+            if check is None or check(m.group(0))] + _hedera_addresses(text)
 
 
 def _iban_candidates(value: str):
