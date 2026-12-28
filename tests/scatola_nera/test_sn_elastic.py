@@ -87,15 +87,18 @@ IGNOTI = {
 }
 # Nomi che imitano campi operativi noti, ma sotto un ramo di terzi
 IMITAZIONI = {
-    "labels.rule.name": "Zqimit0001", "custom.cloud.region": "Zqimit0002", "vendorx.process.name": "Zqimit0003",
-    "vendorx.event.duration": "Zqimit0004", "labels.winlog.channel": "Zqimit0005",
+    "custom.cloud.region": "Zqimit0002", "vendorx.process.name": "Zqimit0003",
+    "labels.winlog.channel": "Zqimit0005",
     "integr.host.os.name": "Zqimit0006", "labels.message_owner": "Zqimit0007",
 }
+# Come sopra, ma tenuti in chiaro dall'elenco generale dei nomi operativi, uguale per ogni kit (LM-19)
+IMITAZIONI_GENERALI = {"labels.rule.name": "Zqimit0001", "vendorx.event.duration": "Zqimit0004"}
 
 
 @pytest.mark.parametrize("catalogo", CATALOGHI)
 @pytest.mark.parametrize("formato", FORMATI)
-@pytest.mark.parametrize("campi", [IGNOTI, IMITAZIONI], ids=["ignoti", "imitazioni"])
+@pytest.mark.parametrize("campi", [IGNOTI, IMITAZIONI, IMITAZIONI_GENERALI],
+                         ids=["ignoti", "imitazioni", "imitazioni_generali"])
 def test_campo_sconosciuto_mai_in_chiaro(api, campi, formato, catalogo):
     record = [{**BASE, **campi}, {**BASE, **campi}]
     r = maschera(api, formato, record, catalogo)
@@ -161,7 +164,7 @@ WIN = {
 }
 # Per il nome NetBIOS il prefisso del token host e' accettato anche senza ".masked.local"
 # Per i campi SID la doc (par. 9 e 10) ammette sia il SID sintetico sia il token utente
-FORME_WIN = {"user": FORME["user"], "sid": f"{FORMA_SID}|{FORME['user']}", "ipv4": FORME["ipv4"],
+FORME_WIN = {"user": FORME["user"], "sid": FORMA_SID, "ipv4": FORME["ipv4"],
              "host": r"(?i:host)-[A-Za-z0-9.\-]+"}
 
 
@@ -239,8 +242,8 @@ def test_operativi_in_liste(api):
 
 
 # ---------- punto 6: campi di testo ----------
-IDENTITA = ["10.99.3.4", "zq.posta@globex-ind.com", "srv-zqtesto09.globex-ind.com", "zqutente.testo"]
-FRASE = ("failed logon from 10.99.3.4 mail zq.posta@globex-ind.com on srv-zqtesto09.globex-ind.com "
+IDENTITA = ["10.99.3.4", "zq.posta@acme-corp.com", "srv-zqtesto09.acme-corp.com", "zqutente.testo"]
+FRASE = ("failed logon from 10.99.3.4 mail zq.posta@acme-corp.com on srv-zqtesto09.acme-corp.com "
          "by ACMEDOM\\zqutente.testo retry scheduled")
 TESTI = ["message", "process.command_line", "winlog.event_data.CommandLine", "registry.data.strings"]
 
