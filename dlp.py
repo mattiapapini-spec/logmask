@@ -7,6 +7,8 @@ syntax and validation.
 """
 from __future__ import annotations
 
+import base64
+import hashlib
 import re
 from dataclasses import dataclass, field
 from typing import Callable, Mapping
@@ -87,6 +89,13 @@ DLP_CATEGORIES: dict[str, dict[str, str]] = {
         "description": "UUID/GUID, Azure resource ID, AWS ARN/account ID e identificativi cloud etichettati.",
         "default": "pseudonymize",
         "kind": "cloud",
+    },
+    "crypto_address": {
+        "label": "Indirizzi blockchain",
+        "description": "Ethereum e reti EVM, Bitcoin e derivati, Tron, XRP, Stellar, Hedera. "
+                       "keep per lasciare leggibile un wallet che e' un indizio.",
+        "default": "pseudonymize",
+        "kind": "wallet",
     },
     "sensitive_url": {
         "label": "Parametri URL sensibili",
@@ -307,6 +316,92 @@ SENSITIVE_URL_PARAM_RX = re.compile(
 )
 
 
+# v0.28.0: indirizzi blockchain. Dove il formato ha un codice di controllo lo si
+# verifica (Base58Check, bech32, CRC di Stellar): un token casuale non passa.
+# EVM senza maiuscole miste e Hedera non ne hanno uno: contano forma e confini.
+# Solana resta fuori: 32 byte in base58 senza controllo, indistinguibili da un
+# identificativo qualsiasi. Gli hash di transazione (0x + 64) non sono indirizzi.
+EVM_ADDRESS_RX = re.compile(r"(?<![A-Za-z0-9])0[xX][0-9a-fA-F]{40}(?![A-Za-z0-9])")
+BASE58_RX = re.compile(r"(?<![A-Za-z0-9])[1-9A-HJ-NP-Za-km-z]{25,35}(?![A-Za-z0-9])")
+BECH32_RX = re.compile(
+    r"(?<![A-Za-z0-9])(?:bc|tb|ltc)1[ac-hj-np-z02-9]{11,87}(?![A-Za-z0-9])", re.IGNORECASE)
+STELLAR_RX = re.compile(r"(?<![A-Za-z0-9])G[A-Z2-7]{55}(?![A-Za-z0-9])")
+HEDERA_RX = re.compile(r"(?<![\w.\-])0\.0\.[1-9]\d{3,9}(?P<check>-[a-z]{5})?(?![\w%]|\.\d)")
+_HEDERA_CONTEXT_RX = re.compile(
+    r"(?<![a-z])(?:hedera|hbar|hashgraph|hashscan|wallet)(?![a-z])"
+    r"|(?<![a-z])(?:account|conto)(?:[_ ]?id)?\W{0,3}$", re.IGNORECASE)
+_B58_BTC = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+_B58_XRP = "rpshnaf39wBUDNEGHJKLM4PQRST7VWXYZ2bcdeCg65jkm8oFqi1tuvAxyz"
+_BECH32 = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+
+
+def _base58check(value: str, alphabet: str) -> bool:
+    number = 0
+    for char in value:
+        number = number * 58 + alphabet.index(char)
+    if number >= 1 << 200:
+        return False
+    raw = number.to_bytes(25, "big")
+    zeros = len(raw) - len(raw.lstrip(b"\0"))
+    if zeros != len(value) - len(value.lstrip(alphabet[0])):
+        return False
+    digest = hashlib.sha256(hashlib.sha256(raw[:21]).digest()).digest()
+    return digest[:4] == raw[21:]
+
+
+def _bech32_ok(value: str) -> bool:
+    if value != value.lower() and value != value.upper():
+        return False
+    hrp, _, data = value.lower().rpartition("1")
+    if any(char not in _BECH32 for char in data):
+        return False
+    values = ([ord(c) >> 5 for c in hrp] + [0] + [ord(c) & 31 for c in hrp]
+              + [_BECH32.index(c) for c in data])
+    check = 1
+    for item in values:
+        top = check >> 25
+        check = (check & 0x1FFFFFF) << 5 ^ item
+        for bit, gen in enumerate((0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3)):
+            if top >> bit & 1:
+                check ^= gen
+    return check in (1, 0x2BC830A3)            # bech32, bech32m
+
+
+def _stellar_ok(value: str) -> bool:
+    raw = base64.b32decode(value)
+    crc = 0
+    for byte in raw[:33]:
+        crc ^= byte << 8
+        for _ in range(8):
+            crc = (crc << 1 ^ 0x1021 if crc & 0x8000 else crc << 1) & 0xFFFF
+    return raw[0] == 6 << 3 and crc.to_bytes(2, "little") == raw[33:]
+
+
+def _hedera_addresses(text: str) -> list[tuple[int, int, str]]:
+    """0.0.1234 e' anche un numero di versione: serve il suffisso di controllo
+    (0.0.1234-abcde) o una parola che parli di conti poco prima. In un elenco
+    il contesto sta davanti al primo e vale per i successivi."""
+    found: list[tuple[int, int, str]] = []
+    for m in HEDERA_RX.finditer(text):
+        listed = found and re.fullmatch(r"[,;\s]{1,3}", text[found[-1][1]:m.start()][:4])
+        if m["check"] or listed or _HEDERA_CONTEXT_RX.search(text[max(0, m.start() - 40):m.start()]):
+            found.append((m.start(), m.end(), m.group(0)))
+    return found
+
+
+def find_crypto_addresses(text: str) -> list[tuple[int, int, str]]:
+    checks = (
+        (EVM_ADDRESS_RX, None),
+        (BASE58_RX, lambda v: _base58check(v, _B58_BTC)
+         or (v[0] == "r" and _base58check(v, _B58_XRP))),
+        (BECH32_RX, _bech32_ok),
+        (STELLAR_RX, _stellar_ok),
+    )
+    return [(m.start(), m.end(), m.group(0))
+            for rx, check in checks for m in rx.finditer(text)
+            if check is None or check(m.group(0))] + _hedera_addresses(text)
+
+
 def _iban_candidates(value: str):
     """v0.23.5: il match IBAN e i suoi prefissi ai confini di spazio.
 
@@ -407,6 +502,8 @@ def detect(text: str, *, is_pseudonym: Callable[[str], bool] | None = None) -> l
             add("phone", match.start(), match.end(), match.group(0), 85, "phone-intl")
     for match in PERSON_LABELED_RX.finditer(text):
         add("person_name", match.start("value"), match.end("value"), match.group("value"), 82, "person-label")
+    for start, end, value in find_crypto_addresses(text):
+        add("crypto_address", start, end, value, 98, "crypto-address")
     for match in ADDRESS_LABELED_RX.finditer(text):
         add("address", match.start("value"), match.end("value"), match.group("value"), 84, "address-label")
     for match in ADDRESS_IT_RX.finditer(text):
@@ -459,6 +556,11 @@ FIELD_CATEGORY_RX: list[tuple[re.Pattern[str], str]] = [
 
 
 def category_for_field(field_name: str, value: str) -> str | None:
+    # v0.28.0: "wallet_address" finisce in _address, ma il valore e' un wallet:
+    # deve avere lo stesso token che prende nel testo libero.
+    bare = value.strip().strip('"\'')
+    if any(found == bare for _s, _e, found in find_crypto_addresses(f"{field_name}: {bare}")):
+        return "crypto_address"
     normalized = re.sub(r"\[\d+\]", "[]", field_name.strip()).replace("-", "_")
     for pattern, category in FIELD_CATEGORY_RX:
         if not pattern.search(normalized):

@@ -33,6 +33,7 @@
 
 # --- runtime data e segreti: mai, nemmeno nelle cartelle ammesse ---
 data/
+keys/
 !/examples/data/
 .env
 .env.*

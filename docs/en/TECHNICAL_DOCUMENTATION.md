@@ -131,13 +131,9 @@ docker compose up -d
 
 ### Network exposure
 
-By default the container binds to `0.0.0.0`, i.e. it is reachable from the whole LAN. For a single-workstation, host-only deployment set:
+By default the container is published on `127.0.0.1` only. To serve the LAN, put it behind an HTTPS reverse proxy and set `LOGMASK_BIND=0.0.0.0` in the `.env` file: session cookies are `Secure`, so plain HTTP works only on localhost unless you also set `LOGMASK_COOKIE_SECURE=false`. See [§13](#13-security-model).
 
-```
-LOGMASK_BIND=127.0.0.1
-```
-
-in the `.env` file. For a tool that handles client logs this is worth deciding deliberately; see [§13](#13-security-model).
+The container runs as uid 1000 (`LOGMASK_UID` / `LOGMASK_GID`) with a read-only filesystem; `./data` and `./keys` must be writable by that user.
 
 ### Ports
 
@@ -158,12 +154,12 @@ Configuration is entirely through environment variables (typically set in `.env`
 | Variable | Default | Purpose |
 |---|---|---|
 | `LOGMASK_DATA` | `/data` | Data directory (vaults, key, config files) |
-| `LOGMASK_BIND` | `0.0.0.0` | Bind address; set `127.0.0.1` for host-only |
+| `LOGMASK_BIND` | `127.0.0.1` | Bind address (compose); `0.0.0.0` for the LAN, behind HTTPS |
 | `LOGMASK_PORT` | `8090` | Published host port |
 | `LOGMASK_ADMIN_USER` | `admin` | Bootstrap admin username |
 | `LOGMASK_ADMIN_PASSWORD` | *(random)* | Bootstrap admin password; if empty, written to `data/bootstrap-admin.txt` |
-| `LOGMASK_KEY_FILE` | `data/master.key` | Master key location (32 bytes, `0600`) |
-| `LOGMASK_COOKIE_SECURE` | `false` | Set `true` behind HTTPS to mark cookies Secure |
+| `LOGMASK_KEY_FILE` | `keys/master.key` (compose), else `data/master.key` | Master key location (32 bytes, `0600`) |
+| `LOGMASK_COOKIE_SECURE` | `true` | `false` only for plain HTTP on a trusted network |
 | `LOGMASK_SESSION_IDLE_SECONDS` | `1800` | Idle session timeout |
 | `LOGMASK_SESSION_MAX_SECONDS` | `28800` | Absolute session lifetime |
 | `LOGMASK_LOGIN_MAX_FAILURES` | `5` | Failed logins before lockout |
@@ -171,7 +167,7 @@ Configuration is entirely through environment variables (typically set in `.env`
 | `LOGMASK_MAX_BODY_BYTES` | `12582912` | Max request body |
 | `LOGMASK_MAX_FILE_BYTES` | `8388608` | Max uploaded file size |
 | `LOGMASK_CLIENT_TERMS` / `_FILE` | — | Client names to mask/scrub (inline or file) |
-| `LOGMASK_CLIENT_TERM_MODE` | `pseudonymize` | `pseudonymize` \| `elide` \| `label` |
+| `LOGMASK_CLIENT_TERM_MODE` | `pseudonymize` | `pseudonymize` \| `reversible` \| `elide` \| `label` |
 | `LOGMASK_CLIENT_TERM_LABEL` | `[CLIENTE]` | Label used when mode is `label` |
 | `LOGMASK_HOST_TERMS` / `_FILE` | — | Host-name globs owned by the tenant |
 | `LOGMASK_TENANT_NETWORKS` / `_FILE` | — | Public CIDRs that identify the client |
@@ -342,10 +338,11 @@ Processing an already-masked output does not change it: an existing pseudonym is
 | address | `Via Roma 12` | `addr-6krvk6xmear5` | yes |
 | person | `Mario Rossi` | `person-… person-…` | yes |
 | cloud id / UUID | `6f0c9a7e-…` | `cloud-g2xiyb2gkiq5` | yes |
+| blockchain address | `0x5290…9EE7` | `wallet-…` | yes |
 | SID | `S-1-5-21-…` | `S-1-5-21-…` (synthetic) | yes |
 | opaque id | (base64 / hex id) | `id-…` | yes |
 | **secret** | `password=Estate2024!` | `secret-…` | **no** (never vaulted) |
-| **client name** | `Acme Spa` | `CLIENT-…` | **no** (never vaulted) |
+| **client name** | `Acme Spa` | `CLIENT-…` | **no** (never vaulted), unless `LOGMASK_CLIENT_TERM_MODE=reversible` |
 | **elided** | (unclassified, Safe mode) | `[ELIDED]` | **no** |
 
 Synthetic IPv4 uses the benchmarking ranges `198.18.0.0/15` (RFC 2544/6890) so it cannot be confused with real production or private addresses; `198.18/16` marks internal sources and `198.19/16` external. Synthetic IPv6 uses `fd00::/8` (unique-local). Synthetic MACs use the locally-administered `02:…` prefix.
@@ -395,6 +392,7 @@ Independently of vendor kits, a DLP scan finds high-confidence sensitive values 
 | `address` | address | pseudonymize |
 | `vat_id` | vat | pseudonymize |
 | `cloud_id` | cloud | pseudonymize |
+| `crypto_address` | wallet | pseudonymize |
 | `sensitive_url` | secret | redact |
 
 Actions: `pseudonymize` (reversible token), `redact` (`[ELIDED]`, irreversible), `block` (fail the output), `keep` (leave in the clear).
@@ -490,7 +488,7 @@ Errors are returned as JSON with a `detail` field and, for unexpected errors, an
 ### Authentication and sessions
 
 - **Passwords** are hashed with Argon2 (`time_cost=3`, `memory_cost=64 MiB`, `parallelism=2`); minimum length 12; the username may not appear in the password.
-- **Sessions** are cookies marked `HttpOnly` and `SameSite=strict`; set `LOGMASK_COOKIE_SECURE=true` behind HTTPS. Idle and absolute lifetimes are enforced.
+- **Sessions** are cookies marked `HttpOnly` and `SameSite=strict`; they are also `Secure` unless `LOGMASK_COOKIE_SECURE=false`. Idle and absolute lifetimes are enforced.
 - **CSRF** uses double-submit: a non-`HttpOnly` `logmask_csrf` cookie must be echoed in the `X-CSRF-Token` header on every state-changing request.
 - **Login rate limiting**: after `LOGMASK_LOGIN_MAX_FAILURES` failures within the window, the account is locked for the window duration.
 - **Bootstrap admin** must change its password on first login before any other action is permitted.
@@ -529,8 +527,8 @@ Tenant identifiers are validated by regex and canonicalized to a path-safe form 
 
 ### Residual considerations (operator responsibility)
 
-- The default bind is `0.0.0.0` (LAN-reachable); set `LOGMASK_BIND=127.0.0.1` for host-only use.
-- The container runs as root; the input caps above mitigate but do not eliminate this.
+- The default bind is `127.0.0.1`; exposing the service to the LAN is a deliberate choice and needs an HTTPS reverse proxy.
+- The container runs unprivileged, with no capabilities and a read-only filesystem except `data/` and `keys/`. Back up the two folders separately: together they reverse every token.
 - `readpst` is third-party C code; the timeout and size cap bound its impact, not its internal vulnerabilities.
 - `client_terms.txt` and `person_terms.txt` hold real identifying values and must be protected accordingly.
 

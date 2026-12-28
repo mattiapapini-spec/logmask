@@ -1,6 +1,6 @@
 fastapi>=0.115,<1
 uvicorn[standard]>=0.30,<1
-cryptography>=42,<47
+cryptography>=50,<52
 pydantic>=2.7,<3
 argon2-cffi>=23.1,<26
 python-multipart>=0.0.9,<1

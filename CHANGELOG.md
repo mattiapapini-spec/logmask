@@ -1,5 +1,44 @@
 # Changelog
 
+## Non rilasciato (0.28.0) - indicatori defangati, wallet, .docx, ripristino, installazione
+
+- **Da fare aggiornando con Docker Compose**: spostare `data/master.key` in
+  `keys/master.key` e, su Linux, dare `data/` e `keys/` all'uid 1000 (README,
+  «Aggiornamento alla 0.28»). Finche' la chiave non e' spostata il servizio non
+  parte: non crea mai una chiave nuova sopra vault esistenti.
+- **Indicatori «defangati»**: `10[.]1[.]2[.]3`, `srv01[.]acme-corp[.]com`,
+  `utente[@]dominio[.]com`, `hxxps://...`, anche con `(.)` e `[dot]`, restavano
+  in chiaro perfino in Safe mode. Ora prendono lo stesso pseudonimo della forma
+  normale, con i segni negli stessi punti, e seguono le stesse policy IP e URL.
+- Gli elenchi `url1,url2` separati da virgola o punto e virgola erano letti come
+  un URL solo, e dal secondo in poi gli host restavano in chiaro.
+- **`user=CORP\mrossi`**: si mascherava solo il dominio e il nome utente restava
+  in chiaro, anche in Safe mode. Ora diventa `user=DOM-…\usr-…`.
+- `username=mrossi)` veniva mascherato due volte e il ripristino restituiva uno
+  pseudonimo.
+- **Nuova categoria DLP `crypto_address`** (token `wallet-…`, reversibile):
+  Ethereum e reti EVM, Bitcoin e derivati, Tron, XRP, Stellar, Hedera. Dove il
+  formato ha un codice di controllo viene verificato. `keep` lascia leggibile
+  un wallet che e' un indizio. Un ID Hedera senza suffisso di controllo si
+  riconosce solo vicino a parole come hedera, wallet o account: `0.0.1234` e'
+  anche un numero di versione. Fuori: Solana e hash di transazione.
+- **.docx**: la riscrittura perdeva le dichiarazioni `xmlns` non usate, che
+  `mc:Ignorable` cita per nome, e Word poteva rifiutare il file. Ora prefissi e
+  dichiarazioni restano quelli del documento originale.
+- **Ripristino**: gli pseudonimi tornano anche se l'AI li ha riscritti in
+  maiuscolo, defangati o a fine frase. Quando lo pseudonimo non ha punti
+  (`user=mario[.]rossi`) il valore torna senza parentesi: `mario.rossi`.
+- **`LOGMASK_CLIENT_TERM_MODE=reversible`**: stesso token `CLIENT-…`, ma il nome
+  e' salvato cifrato nel vault e il ripristino lo riporta. Il default non cambia.
+  I due compose ora passano questa variabile al container: prima il valore nel
+  file `.env` non aveva effetto.
+- **Installazione**: compose pubblicato solo su 127.0.0.1, container non root e
+  in sola lettura, senza capability, chiave fuori dalla cartella dei vault,
+  cookie `Secure` di default con un messaggio chiaro a chi entra in HTTP dalla
+  rete, healthcheck.
+- **cryptography** da `<47` a `>=50,<52`: chiude le 4 vulnerabilita' note della
+  46.0.7.
+
 ## Non rilasciato (0.27.9) - i tre bug noti: «preserva subnet», unicita' degli pseudonimi, P.IVA
 
 - **Bug**: nello stesso tenant, un export con «preserva subnet» e uno senza
