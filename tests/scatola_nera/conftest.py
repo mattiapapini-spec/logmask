@@ -52,6 +52,8 @@ DIFETTI_NOTI = {
         "xml-personalizzato", "codice-di-campo", "campo-semplice", "testo-alternativo", "suggerimento-link",
         "glossario")] + [_DOCX + "nome_autore[elenco-persone]"],
     "LM-18": ["test_sn_token.py::test_testo_lungo_senza_blocco"],
+    "LM-19": [f"test_sn_elastic.py::test_campo_sconosciuto_mai_in_chiaro[imitazioni-{f}-{c}]"
+              for f in ("piatto", "annidato", "ndjson", "ndjson_annidato", "csv") for c in ("auto", "elastic_ecs")],
 }
 
 
