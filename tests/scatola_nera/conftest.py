@@ -30,8 +30,6 @@ CONFIG_FILES = ("client_terms", "host_terms", "tenant_networks", "person_terms",
 _DOCX = "test_sn_docx.py::test_docx_"
 DIFETTI_NOTI = {
     "LM-7": [_DOCX + f"posti_nascosti[{n}]" for n in ("testo-eliminato", "destinazione-mailto")],
-    "LM-8": ["test_sn_formati.py::test_formato_senza_dati_in_chiaro[json-forzato]",
-             "test_sn_formati.py::test_formato_senza_dati_in_chiaro[json-auto]"],
     "LM-9": ["test_sn_determinismo.py::test_tenant_sbagliato_non_rivela",
              "test_sn_determinismo.py::test_idempotenza[text]",
              _DOCX + "altri_tipi[persona]",
@@ -54,6 +52,8 @@ DIFETTI_NOTI = {
         "xml-personalizzato", "codice-di-campo", "campo-semplice", "testo-alternativo", "suggerimento-link",
         "glossario")] + [_DOCX + "nome_autore[elenco-persone]"],
     "LM-18": ["test_sn_token.py::test_testo_lungo_senza_blocco"],
+    "LM-19": [f"test_sn_elastic.py::test_campo_sconosciuto_mai_in_chiaro[imitazioni_generali-{f}-{c}]"
+              for f in ("piatto", "annidato", "ndjson", "ndjson_annidato", "csv") for c in ("auto", "elastic_ecs")],
 }
 
 

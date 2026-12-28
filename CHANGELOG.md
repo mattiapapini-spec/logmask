@@ -22,6 +22,15 @@
   un wallet che e' un indizio. Un ID Hedera senza suffisso di controllo si
   riconosce solo vicino a parole come hedera, wallet o account: `0.0.1234` e'
   anche un numero di versione. Fuori: Solana e hash di transazione.
+- **Kit Elastic ECS (LM-8)**: l'ultima regola teneva in chiaro ogni campo con un
+  punto nel nome che il kit non conosceva, anche in Safe mode e con verifica
+  «pass». Restavano leggibili anche `winlog.event_data.TargetUserName`,
+  `SubjectUserSid`, `IpAddress` e `WorkstationName`. La regola non c'e' piu':
+  quei campi Windows hanno il loro pseudonimo, i campi ECS operativi sono in un
+  elenco esplicito e il resto segue la Safe mode. Un export con campi propri
+  mostra quindi piu' `[ELIDED]` di prima e, senza Safe mode, puo' essere
+  bloccato: i campi propri si aggiungono con un kit utente.
+  **Gli export Elastic anonimizzati con le versioni precedenti vanno ricontrollati.**
 - **.docx**: la riscrittura perdeva le dichiarazioni `xmlns` non usate, che
   `mc:Ignorable` cita per nome, e Word poteva rifiutare il file. Ora prefissi e
   dichiarazioni restano quelli del documento originale.
