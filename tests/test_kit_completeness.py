@@ -46,6 +46,23 @@ class NoUnsafeCatchAllTests(unittest.TestCase):
                             f"{name}: catch-all '.*' -> keep annulla il fail-closed; "
                             "usa 'text' (maschera le identita') o rimuovi il catch-all")
 
+    def test_unknown_fields_are_never_kept_by_any_kit(self):
+        """LM-8: si guarda l'effetto, non la forma della regola. elastic_ecs
+        teneva in chiaro ogni campo con un punto con '^[\\w@]+\\..*$', che
+        l'elenco CATCH_ALL qui sopra non riconosce."""
+        from logmask import resolve_field
+        vendor_kits.force_reload()
+        campi = ("zqx", "zqx_vwk", "zqx.vwk", "zqx.vwk.jjq", "@zqx.vwk", "zqx-vwk",
+                 "zqx vwk", "zqxVwk", "zqx[].vwk", "zqx/vwk", "winlog.event_data.zqx",
+                 "event.zqx", "user.zqx", "host.zqx", "labels.zqx")
+        for name in vendor_kits.KITS:
+            for campo in campi:
+                with self.subTest(kit=name, campo=campo):
+                    d = resolve_field(campo, ["valore"], name)
+                    self.assertFalse(
+                        d.action == "keep" and str(d.inferred_by).startswith("vendor:"),
+                        f"{name} tiene in chiaro il campo sconosciuto {campo}")
+
     def test_catch_all_mask_uses_a_masking_kind(self):
         """Un catch-all 'mask' con un kind tipizzato (ipv4, iban...) lascerebbe
         in chiaro i valori non conformi. Se esiste, deve essere opaque/user/
