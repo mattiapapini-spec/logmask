@@ -30,6 +30,9 @@
 !/persons/*.txt
 /tests/*
 !/tests/*.py
+!/tests/scatola_nera/
+/tests/scatola_nera/*
+!/tests/scatola_nera/*.py
 
 # --- runtime data e segreti: mai, nemmeno nelle cartelle ammesse ---
 data/
