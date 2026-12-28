@@ -87,6 +87,8 @@ rules:
 - pattern: ^(_id|_index|agent\.id|elastic_agent\.id|agent\.ephemeral_id|host\.id|device\.id|cloud\.account\.id|cloud\.instance\.id|container\.id|orchestrator\.resource\.id|kibana\.alert\.(uuid|ancestors\.id)|kibana\.alert\.rule\.(rule_id|uuid|exceptions_list\.(id|list_id)|parameters\.rule_id|parameters\.exceptions_list\.(id|list_id)))$
   action: mask
   kind: opaque
+- pattern: ^winlog\.event_id$
+  action: keep
 - pattern: ^event\.id$
   action: mask
   kind: opaque
@@ -137,13 +139,13 @@ rules:
 - pattern: ^user\.(target|changes)\.(name|id|full_name)$
   action: mask
   kind: user
-- pattern: ^winlog\.event_data\.((target|subject|targetoutbound|member)username|user)$
+- pattern: ^winlog\.event_data\.((target|subject|targetoutbound|newtarget|oldtarget)username|(source|target|parent)?user|membername|serviceaccount|accountname|samaccountname|reportedby)$
   action: mask
   kind: user
-- pattern: ^winlog\.event_data\.((target|subject|member|targetuser|subjectuser|targetlogon)?sid)$
+- pattern: ^winlog\.event_data\.((target|subject|member|targetuser|subjectuser|targetlogon|user)?sid)$
   action: mask
-  kind: user
-- pattern: ^winlog\.event_data\.(target|subject|targetoutbound)domainname$
+  kind: sid
+- pattern: ^winlog\.event_data\.((target|subject|targetoutbound)domainname|accountdomain)$
   action: mask
   kind: windomain
 - pattern: ^winlog\.event_data\.(ipaddress|clientaddress|sourceip|destinationip)$
@@ -158,19 +160,19 @@ rules:
 - pattern: ^(container\.name|orchestrator\.(namespace|cluster\.name)|service\.node\.name|user\.group\.name|observer\.serial_number)$
   action: mask
   kind: opaque
-- pattern: ^(winlog\.event_data\.(processname|newprocessname|parentprocessname|image|parentimage|commandline|parentcommandline|scriptblocktext|servicename)|registry\.data\.strings|http\.request\.body\.content|kibana\.alert\.rule\.(note|parameters\.query)|tls\.(client|server)\.(subject|issuer|x509\.(subject|issuer)\.common_name)|process\.code_signature\.subject_name|container\.image\.name|service\.name)$
+- pattern: ^(winlog\.event_data\.(processname|newprocessname|parentprocessname|(parent|source|target)?image|imagepath|imageloaded|servicefilename|objectname|commandline|parentcommandline|scriptblocktext|servicename)|registry\.data\.strings|http\.request\.body\.content|kibana\.alert\.rule\.(note|parameters\.query)|tls\.(client|server)\.(subject|issuer|x509\.(subject|issuer)\.common_name)|process\.code_signature\.subject_name|container\.image\.name|service\.name)$
   action: text
 - pattern: ^(process\.(parent\.)?(pid|name|exit_code|uptime|args_count)|dll\.name|(process|file|dll)\.(pe\.imphash|code_signature\.(status|trusted|exists|valid))|event\.(duration|sequence|risk_score|provider|timezone|hash)|related\.hash)$
   action: keep
 - pattern: ^(network\.(bytes|packets|application|iana_number|community_id|vlan\.id)|(source|destination)\.(bytes|packets|as\.number|geo\.(country_iso_code|country_name|continent_name|continent_code|region_name|region_iso_code|city_name|timezone))|http\.(version|request\.(method|bytes|body\.bytes)|response\.(status_code|bytes|body\.bytes|mime_type)))$
   action: keep
-- pattern: ^(host\.(os\.(name|version|family|platform|type|kernel|full|build)|architecture|type|uptime)|user_agent\.(name|version|os\.(name|version|full)|device\.name)|agent\.version|observer\.(vendor|product|type|version|(ingress|egress)\.(zone|interface\.name))|file\.(size|extension|type|mode|mime_type)|service\.(type|version|state)|package\.(name|version|type)|container\.runtime|cloud\.(provider|region|availability_zone|machine\.type|service\.name))$
+- pattern: ^(host\.(os\.(name|version|family|platform|type|kernel|full|build)|architecture|type|uptime)|user_agent\.(name|version|os\.(name|version|full)|device\.name)|agent\.version|observer\.(vendor|product|type|version|(ingress|egress)\.(zone|interface\.name))|file\.(size|extension|type|mode|mime_type)|service\.(type|version|state|environment)|package\.(name|version|type)|container\.runtime|cloud\.(provider|region|availability_zone|machine\.type|service\.name))$
   action: keep
-- pattern: ^(dns\.(type|response_code|header_flags|op_code|question\.(type|class|top_level_domain)|answers\.(type|class|ttl))|tls\.(version|version_protocol|cipher|established|resumed|next_protocol|client\.(ja3|hash\..*)|server\.(ja3s|hash\..*)))$
+- pattern: ^(dns\.(type|response_code|header_flags|op_code|question\.(type|class|top_level_domain)|answers\.(type|class|ttl))|tls\.(version|version_protocol|cipher|curve|established|resumed|next_protocol|client\.(ja3|hash\..*)|server\.(ja3s|not_before|not_after|hash\..*)|(client|server)\.x509\.not_(before|after)))$
   action: keep
-- pattern: ^((kibana\.alert\.rule\.)?threat\.(framework|(tactic|technique|technique\.subtechnique)\.(id|name))|threat\.indicator\.(type|confidence)|rule\.(name|category|ruleset|version)|kibana\.alert\.(rule\.name|building_block_type)|vulnerability\.(severity|classification|score\.(base|environmental|temporal|version)))$
+- pattern: ^((kibana\.alert\.rule\.)?threat\.(framework|(tactic|technique|technique\.subtechnique)\.(id|name))|threat\.(indicator\.(type|confidence)|(group|software)\.name)|rule\.(name|category|ruleset|version)|kibana\.alert\.(rule\.name|building_block_type)|vulnerability\.(severity|classification|score\.(base|environmental|temporal|version)))$
   action: keep
-- pattern: ^(winlog\.(channel|provider_name|task|opcode|keywords|api|version|event_id|process\.pid|logon\.type|event_data\.(logontype|status|substatus|failurereason|authenticationpackagename|logonprocessname|lmpackagename|keylength|ticketencryptiontype|ticketoptions))|log\.(logger|offset|level|syslog\.(priority|facility\.(code|name)|severity\.(code|name)))|error\.(code|type)|registry\.(hive|data\.type)|o365audit\.authtype)$
+- pattern: ^(winlog\.(channel|provider_name|task|opcode|keywords|api|version|process\.pid|logon\.type|event_data\.(logontype|status|substatus|failurereason|authenticationpackagename|logonprocessname|lmpackagename|keylength|ticketencryptiontype|ticketoptions|privilegelist|accessmask|accesslist|grantedaccess|elevatedtoken|tokenelevationtype|mandatorylabel|impersonationlevel|hashes|objecttype|rulename|eventtype|starttype|servicetype))|log\.(logger|offset|level|syslog\.(priority|facility\.(code|name)|severity\.(code|name)))|error\.(code|type)|registry\.(hive|data\.type)|o365audit\.authtype|email\.direction)$
   action: keep
 header_hints:
 - elastic

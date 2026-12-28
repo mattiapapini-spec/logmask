@@ -28,7 +28,8 @@
   `SubjectUserSid`, `IpAddress` e `WorkstationName`. La regola non c'e' piu':
   quei campi Windows hanno il loro pseudonimo, i campi ECS operativi sono in un
   elenco esplicito e il resto segue la Safe mode. Un export con campi propri
-  mostra quindi piu' `[ELIDED]` di prima: si aggiungono con un kit utente.
+  mostra quindi piu' `[ELIDED]` di prima e, senza Safe mode, puo' essere
+  bloccato: i campi propri si aggiungono con un kit utente.
   **Gli export Elastic anonimizzati con le versioni precedenti vanno ricontrollati.**
 - **.docx**: la riscrittura perdeva le dichiarazioni `xmlns` non usate, che
   `mc:Ignorable` cita per nome, e Word poteva rifiutare il file. Ora prefissi e
